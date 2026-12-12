@@ -66,5 +66,8 @@ per salvarlo dove vuoi.
 
 ## Struttura
 
-Vedi [PROMPT.md](PROMPT.md): contiene la specifica completa, i contratti dei moduli e la
-strategia con sottoagenti Sonnet usata per costruire il progetto.
+- `src/main/` — processo principale Electron (finestra, menu, Tectonic, progetti, cronologia, Zotero, zip).
+- `src/renderer/` — interfaccia (editor CodeMirror, anteprima PDF, pannelli); viene impacchettata in `dist/` da `build.mjs`.
+- `test/` — test (`npm test`).
+- `build/` — icona dell'app usata da electron-builder.
+- `.github/workflows/build.yml` — build automatica per Windows, macOS e Linux; con un tag `v*` pubblica la Release.

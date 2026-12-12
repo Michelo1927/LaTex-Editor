@@ -1,3 +1,28 @@
+# Dipendenze e output di build
 node_modules/
 dist/
 release/
+
+# File di lavoro non necessari al progetto
+PROMPT.md
+graphify-out/
+
+# Log e file temporanei
+*.log
+npm-debug.log*
+*.tmp
+*.bak
+
+# Variabili d'ambiente e segreti
+.env
+.env.*
+
+# Impostazioni locali di editor e strumenti
+.vscode/
+.idea/
+.claude/settings.local.json
+
+# File di sistema
+.DS_Store
+Thumbs.db
+desktop.ini
