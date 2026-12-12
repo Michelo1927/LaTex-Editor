@@ -8,6 +8,10 @@ import {
   wordAtPoint,
   rectToPercent,
   destTarget,
+  buildPageText,
+  foldText,
+  findMatches,
+  rangeRects,
   ZOOM_STEP,
 } from './pdfviewer-utils.js';
 
@@ -46,6 +50,12 @@ const STYLE = `
   border: 2px solid rgba(255,140,0,.95); background: rgba(255,214,0,.35); border-radius: 2px;
   animation: pdf-highlight-fade ${HIGHLIGHT_MS}ms ease-out forwards; }
 @keyframes pdf-highlight-fade { 0% { opacity: 1; } 70% { opacity: 1; } 100% { opacity: 0; } }
+.pdf-findlayer { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.pdf-find-hit { position: absolute; border-radius: 2px; background: rgba(255,214,0,.42);
+  mix-blend-mode: multiply; }
+.pdf-find-hit.current { background: rgba(255,120,0,.55); outline: 2px solid rgba(230,90,0,.95); outline-offset: 1px; }
+.pdf-dark .pdf-find-hit { mix-blend-mode: normal; background: rgba(255,214,0,.35); }
+.pdf-dark .pdf-find-hit.current { background: rgba(255,140,0,.5); }
 .pdf-dark .pdf-page canvas { filter: invert(0.9) hue-rotate(180deg); }
 `;
 
@@ -82,6 +92,9 @@ export class PdfViewer {
     this._dblCbs = [];
     this._linkCbs = [];
     this._statusCbs = [];
+    this._findCbs = [];
+    this._find = null; // { query, caseSensitive, matches: [{page, rects}], index }
+    this._findToken = 0;
     this._statusRaf = 0;
     this._renderTimer = 0;
     this._destroyed = false;
@@ -129,16 +142,46 @@ export class PdfViewer {
 
   /** Parola del PDF sotto il punto (coordinate PDF, origine in alto a sinistra). */
   async wordAt(pageNum, x, y) {
-    const proxy = this._proxies && this._proxies[pageNum - 1];
-    if (!proxy) return null;
-    this._textCache ||= new Map();
-    let entry = this._textCache.get(pageNum);
-    if (!entry || entry.doc !== this._doc) {
-      const tc = await proxy.getTextContent();
-      entry = { doc: this._doc, items: tc.items, height: proxy.getViewport({ scale: 1 }).height };
-      this._textCache.set(pageNum, entry);
+    const entry = await this._pageText(pageNum - 1);
+    return entry ? wordAtPoint(entry.items, entry.height, x, y) : null;
+  }
+
+  // ---- ricerca ----
+
+  /** cb({ query, index, total, searching }) a ogni cambio dei risultati o della corrispondenza corrente. */
+  onFind(cb) {
+    if (typeof cb === 'function') this._findCbs.push(cb);
+  }
+
+  /**
+   * Cerca query in tutto il PDF (senza accenti; maiuscole ignorate salvo caseSensitive), evidenzia
+   * le occorrenze e porta alla prima a partire dalla pagina visibile. Restituisce { index, total }.
+   */
+  async find(query, { caseSensitive = false } = {}) {
+    const q = String(query ?? '').trim();
+    if (!q) {
+      this.clearFind();
+      return { index: -1, total: 0 };
     }
-    return wordAtPoint(entry.items, entry.height, x, y);
+    const same = this._find && this._find.query === q && this._find.caseSensitive === !!caseSensitive;
+    if (same && this._find.matches) return { index: this._find.index, total: this._find.matches.length };
+    this._find = { query: q, caseSensitive: !!caseSensitive, matches: null, index: -1 };
+    return this._runFind({ fromView: true, scroll: true });
+  }
+
+  findNext() {
+    return this._stepFind(1);
+  }
+
+  findPrev() {
+    return this._stepFind(-1);
+  }
+
+  clearFind() {
+    this._findToken++;
+    this._find = null;
+    for (const p of this._pages) this._clearFindLayer(p);
+    this._emitFind();
   }
 
   get scale() {
@@ -224,6 +267,7 @@ export class PdfViewer {
     }
     this._startObserver();
     this._emitStatus();
+    if (this._find) this._runFind({ keepIndex: Math.max(0, this._find.index) });
   }
 
   zoomIn() {
@@ -320,9 +364,162 @@ export class PdfViewer {
     this._dblCbs = [];
     this._linkCbs = [];
     this._statusCbs = [];
+    this._findCbs = [];
   }
 
   // ---- internals ----
+
+  // Testo della pagina i (0-based), in cache per documento.
+  async _pageText(i) {
+    const proxy = this._proxies && this._proxies[i];
+    if (!proxy) return null;
+    const doc = this._doc;
+    this._textCache ||= new Map();
+    let entry = this._textCache.get(i);
+    if (entry && entry.doc === doc) return entry.promise;
+    const promise = proxy.getTextContent().then((tc) => {
+      const { str, starts } = buildPageText(tc.items);
+      return { items: tc.items, styles: tc.styles || {}, str, starts, folded: {}, height: proxy.getViewport({ scale: 1 }).height };
+    });
+    entry = { doc, promise };
+    this._textCache.set(i, entry);
+    promise.catch(() => { if (this._textCache.get(i) === entry) this._textCache.delete(i); });
+    return promise;
+  }
+
+  // Larghezza relativa di un pezzo di testo nel font (generico) dell'item: più precisa del
+  // semplice conteggio dei caratteri per posizionare l'evidenziazione dentro una riga.
+  _measure(str, item, styles) {
+    if (!str) return 0;
+    this._measureCtx ||= document.createElement('canvas').getContext('2d');
+    const ctx = this._measureCtx;
+    const st = styles && item && styles[item.fontName];
+    const family = (st && st.fontFamily) || 'serif';
+    const font = `100px ${family}`;
+    if (ctx.font !== font) ctx.font = font;
+    return ctx.measureText(str).width;
+  }
+
+  async _runFind({ fromView = false, scroll = false, keepIndex = -1 } = {}) {
+    const f = this._find;
+    if (!f || !this._doc) return { index: -1, total: 0 };
+    const token = ++this._findToken;
+    const doc = this._doc;
+    f.matches = null;
+    this._emitFind(true);
+    const q = foldText(f.query, f.caseSensitive).text;
+    const matches = [];
+    for (let i = 0; i < this._proxies.length; i++) {
+      let entry;
+      try {
+        entry = await this._pageText(i);
+      } catch {
+        continue;
+      }
+      if (token !== this._findToken || doc !== this._doc) return { index: -1, total: 0 };
+      if (!entry) continue;
+      const key = f.caseSensitive ? 'cs' : 'ci';
+      entry.folded[key] ||= foldText(entry.str, f.caseSensitive);
+      const measure = (s, it) => this._measure(s, it, entry.styles);
+      for (const [a, b] of findMatches(entry.folded[key], q)) {
+        const rects = rangeRects(entry.items, entry.starts, entry.height, a, b, measure);
+        if (rects.length) matches.push({ page: i, rects });
+      }
+    }
+    f.matches = matches;
+    if (!matches.length) f.index = -1;
+    else if (keepIndex >= 0) f.index = Math.min(keepIndex, matches.length - 1);
+    else if (fromView) {
+      const cur = this.currentPage - 1;
+      const k = matches.findIndex((m) => m.page >= cur);
+      f.index = k < 0 ? 0 : k;
+    } else f.index = 0;
+    for (let i = 0; i < this._pages.length; i++) this._renderFindLayer(i);
+    if (scroll && f.index >= 0) this._scrollToMatch(matches[f.index]);
+    this._emitFind();
+    return { index: f.index, total: matches.length };
+  }
+
+  _stepFind(dir) {
+    const f = this._find;
+    if (!f || !f.matches || !f.matches.length) return { index: -1, total: f && f.matches ? 0 : -1 };
+    const n = f.matches.length;
+    const prev = f.matches[f.index];
+    f.index = (f.index + dir + n) % n;
+    const cur = f.matches[f.index];
+    if (prev && prev.page !== cur.page) this._renderFindLayer(prev.page);
+    this._renderFindLayer(cur.page);
+    this._scrollToMatch(cur);
+    this._emitFind();
+    return { index: f.index, total: n };
+  }
+
+  _clearFindLayer(p) {
+    if (p && p.findDiv) {
+      p.findDiv.remove();
+      p.findDiv = null;
+    }
+  }
+
+  // Evidenziazioni della pagina i, in % della pagina: seguono lo zoom senza ricostruirle.
+  _renderFindLayer(i) {
+    const p = this._pages[i];
+    if (!p) return;
+    this._clearFindLayer(p);
+    const f = this._find;
+    if (!f || !f.matches) return;
+    const b = this._base[i];
+    const current = f.matches[f.index];
+    let layer = null;
+    for (const m of f.matches) {
+      if (m.page !== i) continue;
+      layer ||= document.createElement('div');
+      for (const r of m.rects) {
+        const el = document.createElement('div');
+        el.className = m === current ? 'pdf-find-hit current' : 'pdf-find-hit';
+        el.style.left = (100 * r.x) / b.w + '%';
+        el.style.top = (100 * r.y) / b.h + '%';
+        el.style.width = (100 * r.width) / b.w + '%';
+        el.style.height = (100 * r.height) / b.h + '%';
+        layer.appendChild(el);
+      }
+    }
+    if (!layer) return;
+    layer.className = 'pdf-findlayer';
+    p.div.appendChild(layer);
+    p.findDiv = layer;
+  }
+
+  _scrollToMatch(m) {
+    const i = m.page;
+    const p = this._pages[i];
+    if (!p) return;
+    const r = m.rects[0];
+    const box = pdfRectToCss(r, this._scale);
+    const c = this._container;
+    const top = this._tops[i] + box.top;
+    if (top < c.scrollTop + 20 || top + box.height > c.scrollTop + c.clientHeight - 20) {
+      c.scrollTop = Math.max(0, top - c.clientHeight / 3);
+    }
+    const left = (p.div.offsetLeft || 0) + box.left;
+    if (left < c.scrollLeft || left + box.width > c.scrollLeft + c.clientWidth) {
+      c.scrollLeft = Math.max(0, left - c.clientWidth / 2);
+    }
+  }
+
+  _emitFind(searching = false) {
+    const f = this._find;
+    const st = f
+      ? { query: f.query, index: f.index, total: f.matches ? f.matches.length : 0, searching: searching || !f.matches }
+      : { query: '', index: -1, total: 0, searching: false };
+    for (const cb of this._findCbs.slice()) {
+      try {
+        cb(st);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+  }
 
   async _followDest(dest) {
     const doc = this._doc;
@@ -497,7 +694,7 @@ export class PdfViewer {
       frag.appendChild(div);
       return {
         div, canvas: null, task: null, token: 0, rendered: 0, pending: 0,
-        layerToken: 0, layersPending: false, textDiv: null, textLayerObj: null, linkDiv: null,
+        layerToken: 0, layersPending: false, textDiv: null, textLayerObj: null, linkDiv: null, findDiv: null,
       };
     });
     this._pagesEl.replaceChildren(frag);

@@ -231,8 +231,108 @@ function createPdfViewer() {
   });
   pdf.onDoubleClick(syncInverse);
   pdf.onExternalLink?.((url) => api.openExternal(url));
+  pdf.onFind(updatePdfFindCount);
+  closePdfFind();
   state.hasPdf = false;
   $('pdf-empty').hidden = false;
+}
+
+// ----------------------------------------------------------------- ricerca nel PDF
+// Ctrl+F cerca nel PDF quando il PDF è "attivo": l'ultimo clic è stato sul riquadro del PDF
+// oppure il mouse ci sta sopra. Altrimenti resta il Trova e sostituisci dell'editor.
+const pdfFind = { hover: false, clickedPdf: false, caseSensitive: false, lastKey: '', timer: 0 };
+
+function pdfIsActive() {
+  const pane = $('pdf-pane');
+  if (!state.hasPdf || !pane.getClientRects().length) return false;
+  if (!$('pdf-find').hidden && $('pdf-find').contains(document.activeElement)) return true;
+  return pdfFind.hover || pdfFind.clickedPdf;
+}
+
+function openPdfFind() {
+  const bar = $('pdf-find');
+  const input = $('pdf-find-input');
+  // Testo selezionato nel PDF (una riga) come punto di partenza.
+  const sel = window.getSelection();
+  const selText = sel && sel.rangeCount && $('pdf-container').contains(sel.anchorNode) ? sel.toString().trim() : '';
+  if (selText && !selText.includes('\n') && selText.length < 200) input.value = selText;
+  bar.hidden = false;
+  input.focus();
+  input.select();
+  if (input.value.trim()) runPdfFind();
+}
+
+function closePdfFind() {
+  clearTimeout(pdfFind.timer);
+  pdfFind.lastKey = '';
+  $('pdf-find').hidden = true;
+  $('pdf-find').classList.remove('no-match');
+  $('pdf-find-count').textContent = '';
+  pdf?.clearFind();
+}
+
+/** Avvia la ricerca se il testo o le opzioni sono cambiati; altrimenti passa all'occorrenza successiva/precedente. */
+async function runPdfFind(dir = 0) {
+  clearTimeout(pdfFind.timer);
+  const q = $('pdf-find-input').value.trim();
+  const key = (pdfFind.caseSensitive ? '1' : '0') + q;
+  if (!q) {
+    pdfFind.lastKey = '';
+    pdf.clearFind();
+    return;
+  }
+  if (key !== pdfFind.lastKey) {
+    pdfFind.lastKey = key;
+    await pdf.find(q, { caseSensitive: pdfFind.caseSensitive });
+  } else if (dir < 0) pdf.findPrev();
+  else if (dir > 0) pdf.findNext();
+}
+
+function updatePdfFindCount({ query, index, total, searching }) {
+  const count = $('pdf-find-count');
+  $('pdf-find').classList.toggle('no-match', !!query && !searching && !total);
+  if (!query) count.textContent = '';
+  else if (searching) count.textContent = 'Ricerca…';
+  else count.textContent = total ? `${index + 1} di ${total}` : 'Nessun risultato';
+}
+
+function setupPdfFind() {
+  const pane = $('pdf-pane');
+  const input = $('pdf-find-input');
+  pane.addEventListener('mouseenter', () => { pdfFind.hover = true; });
+  pane.addEventListener('mouseleave', () => { pdfFind.hover = false; });
+  document.addEventListener('pointerdown', (e) => { pdfFind.clickedPdf = pane.contains(e.target); }, true);
+  document.addEventListener('keydown', (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f' && pdfIsActive()) {
+      e.preventDefault();
+      e.stopPropagation();
+      openPdfFind();
+    } else if (e.key === 'F3' && !$('pdf-find').hidden && pdfIsActive()) {
+      e.preventDefault();
+      e.stopPropagation();
+      runPdfFind(e.shiftKey ? -1 : 1);
+    } else if (e.key === 'Escape' && !$('pdf-find').hidden && pdfFind.clickedPdf && $('modal-backdrop').hidden) {
+      closePdfFind();
+    }
+  }, true);
+  input.addEventListener('input', () => {
+    clearTimeout(pdfFind.timer);
+    pdfFind.timer = setTimeout(() => runPdfFind(), 200);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); runPdfFind(e.shiftKey ? -1 : 1); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePdfFind(); }
+  });
+  $('pdf-find-next').onclick = () => runPdfFind(1);
+  $('pdf-find-prev').onclick = () => runPdfFind(-1);
+  $('pdf-find-close').onclick = closePdfFind;
+  $('pdf-find-case').onclick = () => {
+    pdfFind.caseSensitive = !pdfFind.caseSensitive;
+    $('pdf-find-case').classList.toggle('active', pdfFind.caseSensitive);
+    runPdfFind();
+    input.focus();
+  };
 }
 
 // ================================================================= indice di completamento
@@ -1245,7 +1345,7 @@ function showShortcuts() {
     ['Ctrl+Maiusc+F', 'Cerca in tutto il progetto'], ['Ctrl+H', 'Cronologia delle versioni'], ['Ctrl+E', 'Scarica il PDF'],
     ['Ctrl+Alt+1 / 2 / 3', 'Solo editor / affiancati / solo PDF'], ['Ctrl+Alt+0', 'Mostra/nascondi barra laterale'],
     [navigator.platform.startsWith('Mac') ? 'Ctrl+Cmd+F' : 'F11', 'Schermo intero'], ['Ctrl+,', 'Impostazioni'], ['Ctrl+Spazio', 'Suggerimenti di completamento'],
-    ['Ctrl+B / Ctrl+I', 'Grassetto / corsivo'], ['Ctrl+/', 'Commenta/decommenta'], ['Ctrl+F', 'Trova e sostituisci'],
+    ['Ctrl+B / Ctrl+I', 'Grassetto / corsivo'], ['Ctrl+/', 'Commenta/decommenta'], ['Ctrl+F', 'Trova e sostituisci (cerca nel PDF se il PDF è attivo)'],
     ['Ctrl+L', 'Mostra/nascondi log'], ['Ctrl+Maiusc+T', 'Tema chiaro/scuro'], ['Ctrl+rotellina sul PDF', 'Zoom'],
     ['F2 sull\'albero', 'Rinomina file'],
   ];
@@ -1274,7 +1374,7 @@ const actions = {
   'pdf-zoom-out': () => pdf.zoomOut(),
   'pdf-fit-width': () => pdf.fitWidth(),
   'export-pdf': exportPdf,
-  find: () => editor.openSearch(),
+  find: () => (pdfIsActive() ? openPdfFind() : editor.openSearch()),
   shortcuts: showShortcuts,
   'export-zip': exportZip,
   'import-zip': importZip,
@@ -1338,6 +1438,7 @@ async function init() {
     onRename: renamePath,
   });
 
+  setupPdfFind();
   createPdfViewer();
   setupResizers();
 

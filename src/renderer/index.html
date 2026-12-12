@@ -120,6 +120,14 @@
       </div>
       <div id="pdf-wrap">
         <div id="pdf-container"></div>
+        <div id="pdf-find" class="pdf-find" hidden>
+          <input id="pdf-find-input" type="text" placeholder="Cerca nel PDF" spellcheck="false" autocomplete="off" />
+          <span id="pdf-find-count" class="pdf-find-count"></span>
+          <button id="pdf-find-case" class="icon-btn" title="Distingui maiuscole/minuscole">Aa</button>
+          <button id="pdf-find-prev" class="icon-btn" title="Precedente (Maiusc+Invio)">↑</button>
+          <button id="pdf-find-next" class="icon-btn" title="Successivo (Invio)">↓</button>
+          <button id="pdf-find-close" class="icon-btn" title="Chiudi (Esc)">✕</button>
+        </div>
         <div id="pdf-empty" class="pdf-empty">Compila il documento per vedere l'anteprima del PDF.<br /><small>Doppio clic sul PDF per tornare al sorgente.</small></div>
         <div id="pdf-overlay" class="pdf-overlay" hidden><div class="spinner"></div><span>Compilazione in corso…</span></div>
       </div>

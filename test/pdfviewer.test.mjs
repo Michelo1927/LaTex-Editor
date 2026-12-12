@@ -55,3 +55,42 @@ test('destTarget converts bottom-left dest to top-left y', () => {
   assert.deepEqual(destTarget([{}, { name: 'Fit' }], 800), { x: null, y: null });
   assert.equal(destTarget([{}, { name: 'XYZ' }, 0, 900, 0], 800).y, 0);
 });
+
+import { buildPageText, foldText, findMatches, rangeRects } from '../src/renderer/pdfviewer-utils.js';
+
+const fold = (s, cs) => foldText(s, cs).text;
+
+test('foldText ignora accenti, maiuscole e spazi multipli; scompone le legature', () => {
+  assert.equal(fold('Perché  È\nCOSÌ'), 'perche e cosi');
+  assert.equal(fold('Perché', true), 'Perche');
+  assert.equal(fold('ﬁne'), 'fine');
+  assert.equal(fold('esem-\npio'), 'esempio');
+  assert.equal(fold('Anti-\nCristo'), 'anticristo');
+});
+
+test('findMatches restituisce intervalli nel testo originale', () => {
+  const str = 'Il perché è qui. PERCHE no.';
+  const m = findMatches(foldText(str), fold('perche'));
+  assert.deepEqual(m.map(([a, b]) => str.slice(a, b)), ['perché', 'PERCHE']);
+  const cs = findMatches(foldText(str, true), fold('PERCHE', true));
+  assert.deepEqual(cs.map(([a, b]) => str.slice(a, b)), ['PERCHE']);
+  assert.deepEqual(findMatches(foldText(str), ''), []);
+});
+
+test('ricerca attraverso item e righe diverse', () => {
+  const items = [
+    { str: 'fine della', transform: [10, 0, 0, 10, 100, 700], width: 50, hasEOL: true },
+    { str: 'riga', transform: [10, 0, 0, 10, 100, 688], width: 20 },
+  ];
+  const { str, starts } = buildPageText(items);
+  assert.equal(str, 'fine della\nriga');
+  assert.deepEqual(starts, [0, 11]);
+  const [[a, b]] = findMatches(foldText(str), fold('della riga'));
+  const rects = rangeRects(items, starts, 800, a, b);
+  assert.equal(rects.length, 2);
+  assert.equal(rects[0].x, 125); // 'fine ' = 5/10 della larghezza 50
+  assert.equal(rects[0].width, 25);
+  assert.equal(rects[1].x, 100);
+  assert.equal(rects[1].width, 20);
+  assert.ok(Math.abs(rects[0].y - (800 - 700 - 8.2)) < 1e-9);
+});

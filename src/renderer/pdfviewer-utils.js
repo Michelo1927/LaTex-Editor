@@ -121,3 +121,97 @@ export function destTarget(dest, pageHeight) {
   }
   return { x: left, y: top == null ? null : Math.max(0, pageHeight - top) };
 }
+
+// ---- ricerca nel testo del PDF ----
+
+// Testo di una pagina dagli item di getTextContent(): concatena le stringhe e va a capo
+// (spazio logico) dove pdf.js segnala fine riga. starts[k] = offset dell'item k (-1 se vuoto).
+export function buildPageText(items) {
+  let str = '';
+  const starts = [];
+  for (const it of items || []) {
+    if (!it || typeof it.str !== 'string') { starts.push(-1); continue; }
+    starts.push(str.length);
+    str += it.str;
+    if (it.hasEOL) str += '\n';
+  }
+  return { str, starts };
+}
+
+// Normalizza per la ricerca: niente accenti (NFKD + rimozione dei segni diacritici, che scompone
+// anche le legature tipo "ﬁ"), spazi consecutivi ridotti a uno, minuscole se !caseSensitive.
+// I trattini sillabici di fine riga ("esem-\npio") vengono saltati. start[i]/end[i] = intervallo
+// del carattere originale da cui deriva il carattere i del testo normalizzato.
+export function foldText(str, caseSensitive = false) {
+  let text = '';
+  const start = [];
+  const end = [];
+  const s = String(str ?? '');
+  let i = 0;
+  while (i < s.length) {
+    const cp = s.codePointAt(i);
+    const ch = String.fromCodePoint(cp);
+    const j = i + ch.length;
+    if (/\s/u.test(ch)) {
+      if (text && text[text.length - 1] !== ' ') {
+        text += ' ';
+        start.push(i);
+        end.push(j);
+      }
+    } else if (ch === '\u00AD') {
+      // trattino morbido: invisibile
+    } else if (ch === '-' && s[j] === '\n' && /\p{L}/u.test(s[i - 1] || '') && /\p{L}/u.test(s[j + 1] || '')) {
+      i = j + 1; // a capo con sillabazione: unisce le due metà della parola
+      continue;
+    } else {
+      let n = ch.normalize('NFKD').replace(/\p{M}/gu, '');
+      if (!caseSensitive) n = n.toLowerCase();
+      for (let k = 0; k < n.length; k++) {
+        text += n[k];
+        start.push(i);
+        end.push(j);
+      }
+    }
+    i = j;
+  }
+  return { text, start, end };
+}
+
+// Occorrenze (non sovrapposte) di query nel testo normalizzato: [[da, a), ...] in indici
+// del testo originale. folded = foldText(testo), query già normalizzata con foldText.
+export function findMatches(folded, query) {
+  const out = [];
+  if (!query) return out;
+  const t = folded.text;
+  let pos = t.indexOf(query);
+  while (pos !== -1) {
+    const last = pos + query.length - 1;
+    out.push([folded.start[pos], folded.end[last]]);
+    pos = t.indexOf(query, pos + query.length);
+  }
+  return out;
+}
+
+// Rettangoli (punti PDF, origine in alto a sinistra) che coprono l'intervallo [from, to) del
+// testo di pagina costruito da buildPageText. measure(testo, item) stima la larghezza relativa
+// di un pezzo di stringa (default: numero di caratteri). Solo testo orizzontale.
+export function rangeRects(items, starts, pageHeight, from, to, measure = (s) => s.length) {
+  const rects = [];
+  for (let k = 0; k < (items || []).length; k++) {
+    const it = items[k];
+    const s0 = starts[k];
+    if (s0 < 0 || !it || !it.str || !it.transform) continue;
+    const s1 = s0 + it.str.length;
+    if (s1 <= from || s0 >= to) continue;
+    const a = Math.max(from, s0) - s0;
+    const b = Math.min(to, s1) - s0;
+    const [, , c, d, e, f] = it.transform;
+    const size = Math.hypot(c, d) || it.height || 10;
+    const total = measure(it.str, it) || it.str.length || 1;
+    const w = it.width > 0 ? it.width : size * 0.5 * it.str.length;
+    const x0 = e + (w * measure(it.str.slice(0, a), it)) / total;
+    const x1 = e + (w * measure(it.str.slice(0, b), it)) / total;
+    rects.push({ x: x0, y: pageHeight - f - size * 0.82, width: Math.max(x1 - x0, 1), height: size * 1.06 });
+  }
+  return rects;
+}
