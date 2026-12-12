@@ -29,7 +29,21 @@ jobs:
           cache: npm
 
       - run: npm ci
-      - run: npm test
+      - name: Test
+        shell: bash
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee test-output.txt
+
+      # Se i test falliscono, riporta i test falliti come annotazioni
+      # (visibili nel riepilogo della run).
+      - name: Riepilogo test falliti
+        if: failure()
+        shell: bash
+        run: |
+          grep -nE "^✖|^  ✖|not ok|Error|expected|actual|at .*test/" test-output.txt | head -60 > fails.txt || true
+          msg=$(sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g' fails.txt)
+          echo "::error title=Test falliti (${{ matrix.name }})::$msg"
       - run: npm run dist -- --publish never
 
       - uses: actions/upload-artifact@v4
