@@ -16,10 +16,15 @@ function normalizeFile(f, projectDir) {
   if (isAbs) {
     if (projectDir) {
       const proj = String(projectDir).replace(/\\/g, '/');
-      const winLike = /^[A-Za-z]:\//.test(s) || /^[A-Za-z]:\//.test(proj);
-      const rel = winLike ? path.win32.relative(proj, s) : path.posix.relative(proj, s);
-      const relNorm = rel.replace(/\\/g, '/');
-      if (relNorm && !relNorm.startsWith('..') && !/^[A-Za-z]:/.test(relNorm)) return relNorm;
+      const fileWin = /^[A-Za-z]:\//.test(s);
+      const projWin = /^[A-Za-z]:\//.test(proj);
+      // Stili diversi (es. /usr/... con progetto su D:\) → di sicuro fuori dal progetto.
+      // Con lo stesso stile, relative() non dipende dalla cartella corrente del processo.
+      if (fileWin === projWin) {
+        const rel = fileWin ? path.win32.relative(proj, s) : path.posix.relative(proj, s);
+        const relNorm = rel.replace(/\\/g, '/');
+        if (relNorm && !relNorm.startsWith('..') && !/^[A-Za-z]:/.test(relNorm) && !relNorm.startsWith('/')) return relNorm;
+      }
     }
     return path.posix.basename(s);
   }
