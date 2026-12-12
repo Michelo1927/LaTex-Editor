@@ -983,6 +983,22 @@ function setLayout(mode) {
   api.settings.set({ layoutMode: mode });
 }
 
+/** Nasconde/mostra la barra laterale (file, struttura, cerca): resta solo editor + PDF. */
+function setSidebarHidden(hidden, { save = true } = {}) {
+  $('workspace').classList.toggle('sidebar-hidden', hidden);
+  $('btn-sidebar').title = (hidden ? 'Mostra' : 'Nascondi') + ' la barra laterale (Ctrl+Alt+0)';
+  state.settings.sidebarHidden = hidden;
+  if (save) api.settings.set({ sidebarHidden: hidden });
+  // Il riquadro del PDF cambia larghezza: riadatta lo zoom se è in "adatta alla larghezza".
+  requestAnimationFrame(() => { if (state.hasPdf) pdf.fitWidthIfAuto?.(); });
+}
+
+function updateFullScreenButton(full) {
+  const key = navigator.platform.startsWith('Mac') ? 'Ctrl+Cmd+F' : 'F11';
+  $('btn-fullscreen').classList.toggle('active', !!full);
+  $('btn-fullscreen').title = (full ? 'Esci dallo schermo intero' : 'Schermo intero') + ` (${key})`;
+}
+
 // ================================================================= fase 2: cronologia
 let historyPanel = null;
 
@@ -1227,7 +1243,8 @@ function showShortcuts() {
     ['Ctrl+S', 'Salva e compila'], ['Ctrl+Invio', 'Compila'], ['Ctrl+Alt+J', 'Mostra la riga corrente nel PDF'],
     ['Doppio clic sul PDF', 'Vai alla parola nel sorgente'], ['Doppio clic nell\'editor', 'Mostra il punto nel PDF'],
     ['Ctrl+Maiusc+F', 'Cerca in tutto il progetto'], ['Ctrl+H', 'Cronologia delle versioni'], ['Ctrl+E', 'Scarica il PDF'],
-    ['Ctrl+Alt+1 / 2 / 3', 'Solo editor / affiancati / solo PDF'], ['Ctrl+,', 'Impostazioni'], ['Ctrl+Spazio', 'Suggerimenti di completamento'],
+    ['Ctrl+Alt+1 / 2 / 3', 'Solo editor / affiancati / solo PDF'], ['Ctrl+Alt+0', 'Mostra/nascondi barra laterale'],
+    [navigator.platform.startsWith('Mac') ? 'Ctrl+Cmd+F' : 'F11', 'Schermo intero'], ['Ctrl+,', 'Impostazioni'], ['Ctrl+Spazio', 'Suggerimenti di completamento'],
     ['Ctrl+B / Ctrl+I', 'Grassetto / corsivo'], ['Ctrl+/', 'Commenta/decommenta'], ['Ctrl+F', 'Trova e sostituisci'],
     ['Ctrl+L', 'Mostra/nascondi log'], ['Ctrl+Maiusc+T', 'Tema chiaro/scuro'], ['Ctrl+rotellina sul PDF', 'Zoom'],
     ['F2 sull\'albero', 'Rinomina file'],
@@ -1264,13 +1281,16 @@ const actions = {
   settings: openSettings,
   'project-search': () => {
     if (!state.project) return;
+    setSidebarHidden(false);
     selectSide('search');
     const st = editor.view.state;
     const sel = st.sliceDoc(st.selection.main.from, st.selection.main.to);
     if (sel && !sel.includes('\n')) searchPanel.setQuery(sel);
   },
   'word-count': showWordCount,
-  'show-outline': () => selectSide('outline'),
+  'show-outline': () => { setSidebarHidden(false); selectSide('outline'); },
+  'toggle-sidebar': () => setSidebarHidden(!state.settings.sidebarHidden),
+  'toggle-fullscreen': () => api.window.toggleFullScreen(),
   history: () => ($('history-view').hidden ? openHistory() : closeHistory()),
   'history-label': labelVersion,
   'zotero-cite': zoteroCite,
@@ -1352,6 +1372,11 @@ async function init() {
   for (const b of document.querySelectorAll('#layout-seg button')) b.onclick = () => setLayout(b.dataset.layout);
   setLayout(state.settings.layoutMode || 'split');
   selectSide(state.settings.sidebarTab || 'files');
+  setSidebarHidden(!!state.settings.sidebarHidden, { save: false });
+  $('btn-sidebar').onclick = () => actions['toggle-sidebar']();
+  $('btn-fullscreen').onclick = () => actions['toggle-fullscreen']();
+  updateFullScreenButton(false);
+  api.window.onFullScreen(updateFullScreenButton);
   $('btn-settings').onclick = openSettings;
   $('btn-history').onclick = () => actions.history();
   $('btn-wordcount').onclick = showWordCount;

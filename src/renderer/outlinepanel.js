@@ -1,20 +1,65 @@
 // Collapsible document outline ("Struttura") panel.
 
 const STYLE_ID = 'outlinepanel-style';
+const INDENT = 16; // px per livello
 const CSS = `
-.op-root { height: 100%; overflow: auto; background: var(--panel); color: var(--text); font-size: 13px; user-select: none; }
+.op-root { height: 100%; overflow: auto; background: var(--panel); color: var(--text); font-size: 13px; user-select: none;
+  padding-bottom: 8px; box-sizing: border-box; }
 .op-empty { padding: 12px; color: var(--text-dim); font-style: italic; }
 .op-row { display: flex; align-items: center; gap: 4px; height: 26px; box-sizing: border-box; padding-right: 8px;
-  border-left: 2px solid transparent; cursor: pointer; white-space: nowrap; }
-.op-row:hover { background: var(--hover); }
-.op-row.op-active { background: var(--selected); border-left-color: var(--accent); }
+  border-left: 3px solid transparent; cursor: pointer; white-space: nowrap; background-repeat: no-repeat; }
+.op-row:hover { background-color: var(--hover); }
+.op-row.op-active { background-color: var(--selected); border-left-color: var(--accent); }
+/* Primo livello: più evidente e separato dal blocco precedente da una linea. */
+.op-row.op-d0 { height: 32px; font-weight: 600; font-size: 13.5px; }
+.op-row.op-d0.op-sep { border-top: 1px solid var(--border); margin-top: 4px; }
+.op-row.op-d1 { font-size: 13px; }
+.op-row.op-d2, .op-row.op-deep { font-size: 12.5px; color: var(--text-dim); height: 24px; }
+.op-row.op-part { text-transform: uppercase; letter-spacing: 0.04em; font-size: 12px; color: var(--accent); }
 .op-toggle { flex: 0 0 14px; width: 14px; text-align: center; font-size: 9px; color: var(--text-dim); }
+.op-num { flex: 0 0 auto; min-width: 1.6em; color: var(--text-dim); font-variant-numeric: tabular-nums; font-weight: 600; }
+.op-row.op-d0 > .op-num { color: var(--accent); }
+.op-row.op-starred > .op-title { font-style: italic; }
 .op-title { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
-.op-row.op-part > .op-title, .op-row.op-chapter > .op-title { font-weight: 600; }
-.op-row.op-paragraph > .op-title { color: var(--text-dim); }
-.op-file { flex: 0 0 auto; margin-left: auto; padding-left: 8px; font-size: 11px; color: var(--text-dim);
+.op-file { flex: 0 0 auto; margin-left: auto; padding-left: 8px; font-size: 11px; font-weight: 400; color: var(--text-dim);
   overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
 `;
+
+const ROMAN = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];
+function roman(n) {
+  let s = '';
+  for (const [v, r] of ROMAN) while (n >= v) { s += r; n -= v; }
+  return s;
+}
+
+/**
+ * Numerazione delle sezioni come la fa LaTeX con le impostazioni predefinite:
+ * le sezioni con asterisco non sono numerate; con i capitoli (book/report) si numera fino a
+ * \subsection, senza (article) fino a \subsubsection; \paragraph non è numerato.
+ * Non tiene conto di \appendix né di secnumdepth personalizzati.
+ * Restituisce una Map nodo → numero (stringa); i nodi senza numero non compaiono.
+ */
+export function sectionNumbers(outline) {
+  const flat = [];
+  const walk = (nodes) => { for (const n of nodes || []) { flat.push(n); walk(n.children); } };
+  walk(outline);
+  const hasChapters = flat.some((n) => n.kind === 'chapter');
+  const numbered = hasChapters
+    ? ['part', 'chapter', 'section', 'subsection']
+    : ['part', 'section', 'subsection', 'subsubsection'];
+  const order = ['chapter', 'section', 'subsection', 'subsubsection'];
+  const c = { part: 0, chapter: 0, section: 0, subsection: 0, subsubsection: 0 };
+  const out = new Map();
+  for (const n of flat) {
+    if (n.starred || !numbered.includes(n.kind)) continue;
+    c[n.kind]++;
+    if (n.kind === 'part') { out.set(n, roman(c.part)); continue; }
+    for (const k of order.slice(order.indexOf(n.kind) + 1)) c[k] = 0;
+    const chain = order.slice(hasChapters ? 0 : 1, order.indexOf(n.kind) + 1);
+    out.set(n, chain.map((k) => c[k]).join('.'));
+  }
+  return out;
+}
 
 function injectStyle() {
   if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return;
@@ -64,6 +109,7 @@ export class OutlinePanel {
       }
     };
     walk(this.outline, null);
+    this.numbers = sectionNumbers(this.outline);
     if (!this.mainFile && this.flat.length) this.mainFile = this.flat[0].file;
   }
 
@@ -77,14 +123,26 @@ export class OutlinePanel {
       this.root.appendChild(e);
       return;
     }
+    let first = true;
     const add = (nodes, depth) => {
       for (const n of nodes) {
         const hasKids = (n.children || []).length > 0;
         const closed = this.collapsed.has(this._key(n));
+        const num = this.numbers.get(n);
         const row = document.createElement('div');
-        row.className = `op-row op-${n.kind}`;
-        row.style.paddingLeft = `${6 + depth * 14}px`;
-        row.title = `${n.title} (${n.file}:${n.line})`;
+        row.className = `op-row op-${n.kind} ${depth <= 2 ? 'op-d' + depth : 'op-deep'}`;
+        if (depth === 0 && !first) row.classList.add('op-sep');
+        if (n.starred) row.classList.add('op-starred');
+        first = false;
+        row.style.paddingLeft = `${4 + depth * INDENT}px`;
+        // Linee guida verticali: una per ogni livello antenato, mostrano cosa sta dentro cosa.
+        if (depth > 0) {
+          const xs = Array.from({ length: depth }, (_, k) => 4 + k * INDENT + 6);
+          row.style.backgroundImage = xs.map(() => 'linear-gradient(var(--border), var(--border))').join(', ');
+          row.style.backgroundSize = xs.map(() => '1px 100%').join(', ');
+          row.style.backgroundPosition = xs.map((x) => `${x}px 0`).join(', ');
+        }
+        row.title = `${num ? num + ' ' : ''}${n.title} (${n.file}:${n.line})`;
 
         const tg = document.createElement('span');
         tg.className = 'op-toggle';
@@ -99,6 +157,13 @@ export class OutlinePanel {
           });
         }
         row.appendChild(tg);
+
+        if (num) {
+          const nm = document.createElement('span');
+          nm.className = 'op-num';
+          nm.textContent = num;
+          row.appendChild(nm);
+        }
 
         const t = document.createElement('span');
         t.className = 'op-title';

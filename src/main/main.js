@@ -235,6 +235,7 @@ function buildMenu() {
         { label: 'Editor e PDF affiancati', accelerator: 'CmdOrCtrl+Alt+2', click: m('layout-split') },
         { label: 'Solo editor', accelerator: 'CmdOrCtrl+Alt+1', click: m('layout-editor') },
         { label: 'Solo PDF', accelerator: 'CmdOrCtrl+Alt+3', click: m('layout-pdf') },
+        { label: 'Mostra/nascondi barra laterale', accelerator: 'CmdOrCtrl+Alt+0', click: m('toggle-sidebar') },
         { type: 'separator' },
         { label: 'Tema chiaro/scuro', accelerator: 'CmdOrCtrl+Shift+T', click: m('toggle-theme') },
         { label: 'Ingrandisci PDF', accelerator: 'CmdOrCtrl+=', click: m('pdf-zoom-in') },
@@ -673,6 +674,9 @@ function registerIpc() {
   handle('shell:openExternal', (url) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
   });
+  handle('window:toggleFullScreen', () => {
+    if (win && !win.isDestroyed()) win.setFullScreen(!win.isFullScreen());
+  });
 }
 
 function applySpellLangs() {
@@ -706,6 +710,8 @@ function createWindow() {
     },
   });
   win.once('ready-to-show', () => win.show());
+  win.on('enter-full-screen', () => send('window:fullscreen', true));
+  win.on('leave-full-screen', () => send('window:fullscreen', false));
   win.on('close', () => {
     settings.windowBounds = win.getBounds();
     try { fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2)); } catch { /* ignore */ }

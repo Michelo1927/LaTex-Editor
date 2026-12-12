@@ -84,6 +84,10 @@ contextBridge.exposeInMainWorld('api', {
     get: () => invoke('settings:get'),
     set: (partial) => invoke('settings:set', partial),
   },
+  window: {
+    toggleFullScreen: () => invoke('window:toggleFullScreen'),
+    onFullScreen: on('window:fullscreen'),
+  },
   openExternal: (url) => invoke('shell:openExternal', url),
   onMenu: on('menu'),
 });
