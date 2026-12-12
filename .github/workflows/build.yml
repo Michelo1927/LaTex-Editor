@@ -9,9 +9,17 @@ on:
 
 jobs:
   build:
-    runs-on: windows-latest
-    permissions:
-      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+          - os: macos-latest
+            name: macos
+          - os: ubuntu-latest
+            name: linux
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
 
@@ -26,16 +34,30 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: LaTeX-Editor-Setup
-          path: release/*.exe
+          name: LaTeX-Editor-${{ matrix.name }}
+          path: |
+            release/*.exe
+            release/*.dmg
+            release/*.AppImage
+            release/*.deb
           if-no-files-found: error
 
-      # Solo quando si pusha un tag di versione (es. v0.2.1): crea la Release
-      # su GitHub e allega l'installer.
-      - name: Pubblica Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  # Solo quando si pusha un tag di versione (es. v0.3.0): crea la Release
+  # su GitHub e allega gli installer di tutte le piattaforme.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
         with:
-          files: release/*.exe
+          path: dist-all
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist-all/*
           generate_release_notes: true
           fail_on_unmatched_files: true
