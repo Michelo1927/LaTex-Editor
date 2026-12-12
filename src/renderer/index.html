@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="it" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self' app:; script-src 'self' app:; style-src 'self' app: 'unsafe-inline'; img-src 'self' app: blob: data:; worker-src 'self' app: blob:; font-src 'self' app: data:; connect-src 'self' app: blob: data:" />
+  <title>LaTeX Editor</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header id="toolbar">
+    <div class="brand"><span class="brand-mark">TeX</span><span class="brand-name">LaTeX Editor</span></div>
+    <div class="menu-wrap">
+      <button id="btn-project-menu" class="tb-btn" title="Menu progetto">Progetto ▾</button>
+      <div id="project-menu" class="dropdown" hidden>
+        <button data-action="new-project">Nuovo progetto…</button>
+        <button data-action="open-project">Apri progetto…</button>
+        <div class="dropdown-sep"></div>
+        <button data-action="export-pdf">Scarica PDF…</button>
+        <button data-action="export-zip">Esporta progetto (ZIP)…</button>
+        <button data-action="import-zip">Importa progetto da ZIP…</button>
+        <div class="dropdown-sep"></div>
+        <button data-action="word-count">Conteggio parole</button>
+        <button data-action="history">Cronologia delle versioni</button>
+        <button data-action="settings">Impostazioni…</button>
+        <div class="dropdown-sep"></div>
+        <button data-action="close-project">Chiudi progetto</button>
+      </div>
+    </div>
+    <span id="project-name" class="project-name"></span>
+    <div class="spacer"></div>
+    <div class="compile-group">
+      <button id="btn-compile" class="tb-btn primary" title="Compila (Ctrl+Invio)">
+        <span class="compile-icon">▶</span><span class="compile-label">Compila</span>
+      </button>
+      <label class="toggle" title="Compila automaticamente dopo le modifiche">
+        <input type="checkbox" id="chk-auto" /><span>Auto</span>
+      </label>
+    </div>
+    <div class="seg" id="layout-seg" title="Layout">
+      <button data-layout="editor" title="Solo editor (Ctrl+Alt+1)">Editor</button>
+      <button data-layout="split" title="Editor e PDF affiancati (Ctrl+Alt+2)">Entrambi</button>
+      <button data-layout="pdf" title="Solo PDF (Ctrl+Alt+3)">PDF</button>
+    </div>
+    <button id="btn-history" class="tb-btn icon" title="Cronologia delle versioni (Ctrl+H)">🕘</button>
+    <button id="btn-log" class="tb-btn" title="Log e problemi (Ctrl+L)">
+      Log <span id="badge-errors" class="badge err" hidden>0</span><span id="badge-warnings" class="badge warn" hidden>0</span>
+    </button>
+    <button id="btn-theme" class="tb-btn icon" title="Tema chiaro/scuro (Ctrl+Maiusc+T)">☾</button>
+    <button id="btn-settings" class="tb-btn icon" title="Impostazioni (Ctrl+,)">⚙</button>
+  </header>
+
+  <main id="workspace">
+    <aside id="sidebar">
+      <div class="side-tabs">
+        <button data-side="files" class="active" title="File del progetto">File</button>
+        <button data-side="outline" title="Struttura del documento">Struttura</button>
+        <button data-side="search" title="Cerca nel progetto (Ctrl+Maiusc+F)">Cerca</button>
+      </div>
+      <div class="side-panel" id="side-files">
+      <div class="pane-header">
+        <span>File</span>
+        <div class="pane-actions">
+          <button id="btn-new-file" class="icon-btn" title="Nuovo file">＋</button>
+          <button id="btn-new-folder" class="icon-btn" title="Nuova cartella">▭</button>
+          <button id="btn-import" class="icon-btn" title="Importa file">⇪</button>
+          <button id="btn-refresh" class="icon-btn" title="Aggiorna">⟳</button>
+        </div>
+      </div>
+      <div id="filetree" tabindex="0"></div>
+      </div>
+      <div class="side-panel" id="side-outline" hidden></div>
+      <div class="side-panel" id="side-search" hidden></div>
+      <div class="sidebar-footer">
+        <span id="main-file-info"></span>
+        <button id="btn-wordcount" class="link-btn" title="Conteggio parole"></button>
+      </div>
+    </aside>
+    <div class="resizer" id="resizer-left"></div>
+
+    <section id="editor-pane">
+      <div class="pane-header">
+        <span id="current-file" class="current-file">Nessun file aperto</span>
+        <div class="pane-actions">
+          <button id="btn-sync-fwd" class="icon-btn" title="Mostra nel PDF (Ctrl+Alt+J)">⇥</button>
+        </div>
+      </div>
+      <div id="formatbar"></div>
+      <div id="editor-area">
+        <div id="editor"></div>
+        <div id="image-preview" hidden></div>
+      </div>
+      <div class="resizer-h" id="resizer-log" hidden></div>
+      <div id="log-panel" hidden>
+        <div class="log-tabs">
+          <button data-tab="problems" class="active">Problemi</button>
+          <button data-tab="raw">Output grezzo</button>
+          <div class="spacer"></div>
+          <button id="btn-log-close" class="icon-btn" title="Chiudi">✕</button>
+        </div>
+        <div id="log-problems" class="log-body"></div>
+        <pre id="log-raw" class="log-body" hidden></pre>
+      </div>
+    </section>
+    <div class="resizer" id="resizer-right"></div>
+
+    <section id="pdf-pane">
+      <div class="pane-header pdf-toolbar">
+        <button id="pdf-zoom-out" class="icon-btn" title="Riduci">−</button>
+        <span id="pdf-scale" class="pdf-scale">100%</span>
+        <button id="pdf-zoom-in" class="icon-btn" title="Ingrandisci">+</button>
+        <button id="pdf-fit-width" class="icon-btn" title="Adatta alla larghezza">↔</button>
+        <button id="pdf-fit-page" class="icon-btn" title="Adatta alla pagina">⤢</button>
+        <div class="spacer"></div>
+        <span id="pdf-page" class="pdf-page-info"></span>
+        <button id="pdf-dark" class="icon-btn" title="PDF in modalità scura">◐</button>
+        <button id="pdf-download" class="icon-btn download" title="Scarica PDF (Ctrl+E)">⬇ PDF</button>
+      </div>
+      <div id="pdf-wrap">
+        <div id="pdf-container"></div>
+        <div id="pdf-empty" class="pdf-empty">Compila il documento per vedere l'anteprima del PDF.<br /><small>Doppio clic sul PDF per tornare al sorgente.</small></div>
+        <div id="pdf-overlay" class="pdf-overlay" hidden><div class="spinner"></div><span>Compilazione in corso…</span></div>
+      </div>
+    </section>
+    <div id="history-view" hidden></div>
+  </main>
+
+  <footer id="statusbar">
+    <span id="status-msg">Pronto</span>
+    <div class="spacer"></div>
+    <span id="status-cursor"></span>
+    <span id="status-compile"></span>
+  </footer>
+
+  <div id="welcome" hidden>
+    <div class="welcome-card">
+      <div class="welcome-head">
+        <span class="brand-mark big">TeX</span>
+        <div>
+          <h1>LaTeX Editor</h1>
+          <p>Scrivi a sinistra, guarda il PDF a destra. Compilazione con Tectonic.</p>
+        </div>
+      </div>
+      <h2>Nuovo progetto</h2>
+      <div id="template-list" class="template-list"></div>
+      <div class="welcome-actions">
+        <button id="welcome-open" class="tb-btn">Apri una cartella esistente…</button>
+        <button id="welcome-zip" class="tb-btn">Importa da ZIP…</button>
+      </div>
+      <h2>Progetti recenti</h2>
+      <div id="recent-list" class="recent-list"></div>
+    </div>
+  </div>
+
+  <div id="context-menu" class="dropdown context" hidden></div>
+  <div id="drop-hint" hidden>Rilascia per importare nel progetto</div>
+  <div id="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true">
+      <h3 id="modal-title"></h3>
+      <div id="modal-body"></div>
+      <input id="modal-input" type="text" spellcheck="false" hidden />
+      <div class="modal-progress" id="modal-progress" hidden><div class="bar"></div></div>
+      <div class="modal-buttons" id="modal-buttons"></div>
+    </div>
+  </div>
+  <div id="toasts"></div>
+
+  <script type="module" src="app://bundle/dist/renderer.js"></script>
+</body>
+</html>

@@ -1,0 +1,1441 @@
+// Orchestratore dell'interfaccia: progetto, editor, albero, PDF, compilazione, SyncTeX.
+import { createEditor } from './editor.js';
+import { FileTree } from './filetree.js';
+import { PdfViewer } from './pdfviewer.js';
+import { buildProjectIndex } from './completion.js';
+import { createFormatBar } from './formatbar.js';
+import { SearchPanel } from './searchpanel.js';
+import { HistoryPanel } from './historypanel.js';
+import { OutlinePanel } from './outlinepanel.js';
+import { buildOutline, wordCount } from './texanalysis.js';
+
+const api = window.api;
+const $ = (id) => document.getElementById(id);
+
+const TEXT_RE = /\.(tex|bib|sty|cls|bst|txt|md|tikz|ltx|dtx|ins|cfg|def|bbx|cbx|lbx|csv|dat|json|ya?ml|toml|lua|py)$/i;
+const IMAGE_RE = /\.(png|jpe?g|gif|svg|webp|bmp)$/i;
+
+const state = {
+  settings: null,
+  project: null, // { dir, name, mainFile }
+  tree: [],
+  sources: new Map(), // path -> contenuto (.tex/.bib) per l'indice di completamento
+  index: { labels: [], citeKeys: [], files: [] },
+  dirty: new Set(),
+  compiling: false,
+  pendingCompile: false,
+  diagnostics: [],
+  rawOutput: '',
+  rawLog: '',
+  hasPdf: false,
+};
+
+let editor;
+let tree;
+let pdf;
+let saveTimer = null;
+let autoTimer = null;
+let indexTimer = null;
+
+// ================================================================= UI helpers
+function toast(msg, kind = 'info', ms = 4000) {
+  const t = document.createElement('div');
+  t.className = 'toast ' + kind;
+  t.textContent = msg;
+  $('toasts').appendChild(t);
+  setTimeout(() => t.remove(), ms);
+}
+
+function setStatus(msg, cls = '') {
+  const el = $('status-msg');
+  el.textContent = msg;
+  el.className = cls;
+}
+
+/** Finestra modale generica. Restituisce il valore del pulsante premuto (o del campo di testo). */
+function modal({ title, body = '', html = false, wide = false, input = null, buttons = [{ label: 'OK', value: true, primary: true }] }) {
+  return new Promise((resolve) => {
+    const bd = $('modal-backdrop');
+    $('modal-title').textContent = title;
+    bd.querySelector('.modal').classList.toggle('wide', wide);
+    if (html) $('modal-body').innerHTML = body;
+    else $('modal-body').textContent = body;
+    const inp = $('modal-input');
+    inp.hidden = input == null;
+    $('modal-progress').hidden = true;
+    const btns = $('modal-buttons');
+    btns.replaceChildren();
+    const close = (val) => {
+      bd.hidden = true;
+      document.removeEventListener('keydown', onKey, true);
+      resolve(val);
+    };
+    const primary = buttons.find((b) => b.primary);
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); close(null); }
+      if (e.key === 'Enter' && primary) {
+        e.preventDefault();
+        close(input != null ? (primary.value === true ? inp.value.trim() : primary.value) : primary.value);
+      }
+    };
+    for (const b of buttons) {
+      const el = document.createElement('button');
+      el.textContent = b.label;
+      if (b.primary) el.className = 'primary';
+      if (b.danger) el.className = 'danger';
+      el.onclick = () => close(input != null && b.value === true ? inp.value.trim() : b.value);
+      btns.appendChild(el);
+    }
+    bd.hidden = false;
+    document.addEventListener('keydown', onKey, true);
+    if (input != null) {
+      inp.value = input.value || '';
+      setTimeout(() => {
+        inp.focus();
+        const sel = input.select ?? [0, inp.value.length];
+        inp.setSelectionRange(sel[0], sel[1]);
+      }, 0);
+    }
+  });
+}
+
+function progressModal(title, body) {
+  const bd = $('modal-backdrop');
+  $('modal-title').textContent = title;
+  $('modal-body').textContent = body;
+  $('modal-input').hidden = true;
+  $('modal-buttons').replaceChildren();
+  const prog = $('modal-progress');
+  prog.hidden = false;
+  prog.classList.add('indeterminate');
+  bd.hidden = false;
+  return {
+    update(frac, text) {
+      if (text) $('modal-body').textContent = text;
+      if (frac == null) prog.classList.add('indeterminate');
+      else {
+        prog.classList.remove('indeterminate');
+        prog.querySelector('.bar').style.width = Math.round(frac * 100) + '%';
+      }
+    },
+    close() {
+      bd.hidden = true;
+      prog.hidden = true;
+      prog.querySelector('.bar').style.width = '0';
+    },
+  };
+}
+
+function showContextMenu(items, x, y) {
+  const menu = $('context-menu');
+  menu.replaceChildren();
+  for (const it of items) {
+    if (it === '-') {
+      const s = document.createElement('div');
+      s.className = 'dropdown-sep';
+      menu.appendChild(s);
+      continue;
+    }
+    const b = document.createElement('button');
+    b.textContent = it.label;
+    if (it.danger) b.className = 'danger';
+    b.onclick = () => { menu.hidden = true; it.run(); };
+    menu.appendChild(b);
+  }
+  menu.hidden = false;
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.min(x, innerWidth - r.width - 6) + 'px';
+  menu.style.top = Math.min(y, innerHeight - r.height - 6) + 'px';
+}
+
+function errMsg(e) {
+  return String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+}
+
+// ================================================================= tema e layout
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  $('btn-theme').textContent = theme === 'dark' ? '☀' : '☾';
+  editor?.setTheme(theme === 'dark');
+}
+
+function toggleTheme() {
+  const theme = state.settings.theme === 'dark' ? 'light' : 'dark';
+  state.settings.theme = theme;
+  applyTheme(theme);
+  api.settings.set({ theme });
+}
+
+function applyLayout() {
+  const l = state.settings.layout || {};
+  $('sidebar').style.width = (l.sidebar || 240) + 'px';
+  $('pdf-pane').style.width = Math.round((l.pdf || 0.45) * 100) + '%';
+  $('log-panel').style.height = (l.log || 220) + 'px';
+}
+
+function saveLayout() {
+  const ws = $('workspace').getBoundingClientRect().width;
+  state.settings.layout = {
+    sidebar: $('sidebar').getBoundingClientRect().width,
+    pdf: $('pdf-pane').getBoundingClientRect().width / ws,
+    log: $('log-panel').getBoundingClientRect().height || state.settings.layout?.log || 220,
+  };
+  api.settings.set({ layout: state.settings.layout });
+}
+
+function setupResizers() {
+  const drag = (el, cls, onMove) => {
+    el.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      el.classList.add('dragging');
+      document.body.classList.add(cls);
+      const move = (ev) => onMove(ev);
+      const up = () => {
+        el.classList.remove('dragging');
+        document.body.classList.remove(cls);
+        removeEventListener('mousemove', move);
+        removeEventListener('mouseup', up);
+        saveLayout();
+        if (state.hasPdf) pdf.fitWidthIfAuto?.();
+      };
+      addEventListener('mousemove', move);
+      addEventListener('mouseup', up);
+    });
+  };
+  drag($('resizer-left'), 'resizing', (ev) => {
+    const w = Math.min(Math.max(ev.clientX, 150), 500);
+    $('sidebar').style.width = w + 'px';
+  });
+  drag($('resizer-right'), 'resizing', (ev) => {
+    const ws = $('workspace').getBoundingClientRect();
+    const w = Math.min(Math.max(ws.right - ev.clientX, 260), ws.width - 420);
+    $('pdf-pane').style.width = w + 'px';
+  });
+  drag($('resizer-log'), 'resizing-h', (ev) => {
+    const pane = $('editor-pane').getBoundingClientRect();
+    const h = Math.min(Math.max(pane.bottom - ev.clientY, 80), pane.height - 120);
+    $('log-panel').style.height = h + 'px';
+  });
+}
+
+// ================================================================= PDF
+function createPdfViewer() {
+  if (pdf) pdf.destroy();
+  $('pdf-container').replaceChildren();
+  pdf = new PdfViewer($('pdf-container'), { workerSrc: 'app://bundle/dist/pdf.worker.mjs' });
+  pdf.setDarkMode(!!state.settings.pdfDark);
+  $('pdf-dark').classList.toggle('active', !!state.settings.pdfDark);
+  pdf.onStatus(({ page, pageCount, scale }) => {
+    $('pdf-scale').textContent = Math.round(scale * 100) + '%';
+    $('pdf-page').textContent = pageCount ? `${page} / ${pageCount}` : '';
+  });
+  pdf.onDoubleClick(syncInverse);
+  pdf.onExternalLink?.((url) => api.openExternal(url));
+  state.hasPdf = false;
+  $('pdf-empty').hidden = false;
+}
+
+// ================================================================= indice di completamento
+function rebuildIndex() {
+  const all = [];
+  const walk = (nodes) => {
+    for (const n of nodes) {
+      if (n.type === 'dir') walk(n.children);
+      else all.push({ path: n.path, content: state.sources.get(n.path) ?? '' });
+    }
+  };
+  walk(state.tree);
+  try {
+    state.index = buildProjectIndex(all);
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+function scheduleIndex() {
+  clearTimeout(indexTimer);
+  indexTimer = setTimeout(rebuildIndex, 700);
+  scheduleAnalysis();
+}
+
+// ================================================================= progetto
+async function openProjectData(p) {
+  if (!p) return;
+  await saveAll();
+  state.project = { dir: p.dir, name: p.name, mainFile: p.mainFile };
+  state.tree = p.tree;
+  state.sources = new Map((p.sources || []).map((s) => [s.path, s.content]));
+  state.dirty.clear();
+  state.diagnostics = [];
+  state.rawOutput = state.rawLog = '';
+  renderLog();
+  $('status-compile').textContent = '';
+  editor.reset();
+  tree.expanded.clear();
+  tree.setMainFile(p.mainFile);
+  tree.setTree(p.tree);
+  rebuildIndex();
+  closeHistory();
+  createPdfViewer();
+  outlinePanel.setMainFile?.(p.mainFile);
+  refreshOutline();
+  refreshWordCount();
+  $('project-name').textContent = p.name;
+  $('project-name').title = p.dir;
+  updateMainInfo();
+  $('welcome').hidden = true;
+  const first = p.lastFile && fileExists(p.lastFile) ? p.lastFile : p.mainFile;
+  if (first) await openFile(first);
+  else $('current-file').textContent = 'Nessun file .tex nel progetto';
+  setStatus('Progetto aperto: ' + p.name);
+  compile();
+}
+
+function updateMainInfo() {
+  $('main-file-info').textContent = state.project?.mainFile
+    ? 'File principale: ' + state.project.mainFile
+    : 'Nessun file principale';
+}
+
+async function showWelcome() {
+  $('welcome').hidden = false;
+  const list = $('template-list');
+  list.replaceChildren();
+  for (const t of await api.project.templates()) {
+    const b = document.createElement('button');
+    b.className = 'template';
+    b.innerHTML = '<strong></strong><span></span>';
+    b.querySelector('strong').textContent = t.name;
+    b.querySelector('span').textContent = t.description;
+    b.onclick = () => newProject(t.id);
+    list.appendChild(b);
+  }
+  const recent = await api.project.recent();
+  const rl = $('recent-list');
+  rl.replaceChildren();
+  if (!recent.length) {
+    rl.innerHTML = '<div class="recent-empty">Nessun progetto recente.</div>';
+  }
+  for (const dir of recent) {
+    const b = document.createElement('button');
+    b.className = 'recent-item';
+    b.innerHTML = '<strong></strong><span></span>';
+    b.querySelector('strong').textContent = dir.split(/[\\/]/).pop();
+    b.querySelector('span').textContent = dir;
+    b.onclick = () => openProjectDir(dir);
+    const more = document.createElement('span');
+    more.className = 'recent-more';
+    more.textContent = '⋯';
+    more.title = 'Altre azioni';
+    more.onclick = (e) => recentMenu(dir, e);
+    b.appendChild(more);
+    b.oncontextmenu = (e) => { e.preventDefault(); recentMenu(dir, e); };
+    rl.appendChild(b);
+  }
+}
+
+async function newProject(templateId) {
+  if (!templateId) {
+    await showWelcome();
+    return;
+  }
+  try {
+    const p = await api.project.createFromTemplate(templateId);
+    if (p) await openProjectData(p);
+  } catch (e) {
+    toast(errMsg(e), 'error');
+  }
+}
+
+async function openProjectDialog() {
+  try {
+    const p = await api.project.openDialog();
+    if (p) await openProjectData(p);
+  } catch (e) {
+    toast(errMsg(e), 'error');
+  }
+}
+
+async function openProjectDir(dir) {
+  try {
+    await openProjectData(await api.project.open(dir));
+  } catch (e) {
+    toast(errMsg(e), 'error');
+    if (!state.project) showWelcome();
+  }
+}
+
+async function closeProject() {
+  await saveAll();
+  await api.project.close();
+  state.project = null;
+  state.tree = [];
+  editor.reset();
+  tree.setTree([]);
+  createPdfViewer();
+  state.diagnostics = [];
+  state.rawOutput = state.rawLog = '';
+  renderLog();
+  showLog(false);
+  setStatus('Pronto');
+  $('status-compile').textContent = '';
+  $('status-cursor').textContent = '';
+  $('project-name').textContent = '';
+  $('current-file').textContent = 'Nessun file aperto';
+  showWelcome();
+}
+
+function fileExists(path) {
+  const find = (nodes) => nodes.some((n) => n.path === path || (n.type === 'dir' && find(n.children)));
+  return find(state.tree);
+}
+
+async function refreshTree() {
+  if (!state.project) return;
+  try {
+    state.tree = await api.fs.tree();
+    tree.setTree(state.tree);
+    scheduleIndex();
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+// ================================================================= file
+async function openFile(path) {
+  if (!state.project) return;
+  tree.setSelected(path);
+  $('current-file').textContent = path;
+  api.project.setLastFile(path);
+  if (TEXT_RE.test(path)) {
+    $('image-preview').hidden = true;
+    $('editor').hidden = false;
+    if (!editor.hasDoc(path)) {
+      try {
+        const text = await api.fs.read(path);
+        editor.openDoc(path, text);
+        if (/\.(tex|bib)$/i.test(path)) state.sources.set(path, text);
+      } catch (e) {
+        toast('Impossibile aprire il file: ' + errMsg(e), 'error');
+        return;
+      }
+    } else {
+      editor.openDoc(path);
+    }
+    applyDiagnosticsToEditor();
+    editor.focus();
+    return;
+  }
+  // File non di testo: anteprima immagine o informazioni.
+  await saveAll();
+  editor.closeView();
+  $('editor').hidden = true;
+  const box = $('image-preview');
+  box.hidden = false;
+  box.replaceChildren();
+  if (IMAGE_RE.test(path)) {
+    const bytes = await api.fs.readBinary(path);
+    const type = path.toLowerCase().endsWith('.svg') ? 'image/svg+xml' : 'image/' + path.split('.').pop().toLowerCase().replace('jpg', 'jpeg');
+    const img = document.createElement('img');
+    img.src = URL.createObjectURL(new Blob([bytes], { type }));
+    box.appendChild(img);
+  } else {
+    const info = document.createElement('div');
+    info.className = 'info';
+    info.innerHTML = '<p><strong></strong></p><p>Questo file non si può modificare come testo.<br>Usalo nel documento, ad esempio con <code>\\includegraphics</code>.</p>';
+    info.querySelector('strong').textContent = path;
+    box.appendChild(info);
+  }
+}
+
+function onDocChange(path, edState) {
+  state.dirty.add(path);
+  if (/\.(tex|bib)$/i.test(path)) {
+    state.sources.set(path, edState.doc.toString());
+    scheduleIndex();
+  }
+  setStatus('Modifiche non salvate…');
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveAll, 700);
+  if (state.settings.autoCompile) {
+    clearTimeout(autoTimer);
+    autoTimer = setTimeout(() => compile(), Math.max(500, state.settings.autoCompileDelay || 1500));
+  }
+}
+
+async function saveAll() {
+  clearTimeout(saveTimer);
+  if (!state.project || !state.dirty.size) return;
+  const paths = [...state.dirty];
+  state.dirty.clear();
+  for (const p of paths) {
+    const text = editor.getText(p);
+    if (text == null) continue;
+    try {
+      await api.fs.write(p, text);
+    } catch (e) {
+      state.dirty.add(p);
+      toast(`Salvataggio di ${p} non riuscito: ${errMsg(e)}`, 'error');
+    }
+  }
+  if (!state.dirty.size) setStatus('Tutte le modifiche sono salvate');
+}
+
+/** All'attivazione della finestra ricarica il file corrente se è cambiato su disco. */
+async function checkExternalChanges() {
+  const p = editor?.currentPath;
+  if (!p || state.dirty.has(p)) return;
+  try {
+    const disk = await api.fs.read(p);
+    if (disk !== editor.getText(p)) {
+      editor.replaceDoc(p, disk);
+      state.dirty.delete(p);
+      setStatus(`${p} ricaricato (modificato all'esterno)`);
+    }
+  } catch { /* file rimosso */ }
+}
+
+function parentDir(path) {
+  return path.includes('/') ? path.split('/').slice(0, -1).join('/') : '';
+}
+
+async function newFile(dir = tree.currentDir()) {
+  const name = await modal({
+    title: 'Nuovo file',
+    body: dir ? `Nella cartella ${dir}/` : 'Nella cartella principale del progetto',
+    input: { value: 'capitolo.tex', select: [0, 8] },
+    buttons: [{ label: 'Annulla', value: null }, { label: 'Crea', value: true, primary: true }],
+  });
+  if (!name) return;
+  const file = /\.[a-z0-9]+$/i.test(name) ? name : name + '.tex';
+  const rel = dir ? `${dir}/${file}` : file;
+  try {
+    await api.fs.createFile(rel, '');
+    await refreshTree();
+    await openFile(rel);
+  } catch (e) {
+    toast(errMsg(e), 'error');
+  }
+}
+
+async function newFolder(dir = tree.currentDir()) {
+  const name = await modal({
+    title: 'Nuova cartella',
+    body: dir ? `Dentro ${dir}/` : 'Nella cartella principale del progetto',
+    input: { value: 'immagini' },
+    buttons: [{ label: 'Annulla', value: null }, { label: 'Crea', value: true, primary: true }],
+  });
+  if (!name) return;
+  const rel = dir ? `${dir}/${name}` : name;
+  try {
+    await api.fs.createFolder(rel);
+    tree.expanded.add(rel);
+    await refreshTree();
+  } catch (e) {
+    toast(errMsg(e), 'error');
+  }
+}
+
+async function importInto(dir = tree.currentDir()) {
+  try {
+    const imported = await api.fs.importDialog(dir);
+    if (imported.length) {
+      if (dir) tree.expanded.add(dir);
+      await refreshTree();
+      toast(`Importati ${imported.length} file`, 'ok');
+    }
+  } catch (e) {
+    toast(errMsg(e), 'error');
+  }
+}
+
+async function importDropped(files, dir) {
+  if (!state.project) return;
+  const paths = files.map((f) => api.fs.pathForFile(f)).filter(Boolean);
+  if (!paths.length) return;
+  try {
+    const imported = await api.fs.importPaths(paths, dir);
+    if (dir) tree.expanded.add(dir);
+    await refreshTree();
+    toast(`Importati ${imported.length} file`, 'ok');
+    // Aggiorna le sorgenti dell'indice per eventuali .bib/.tex importati.
+    for (const rel of imported) {
+      if (/\.(tex|bib)$/i.test(rel)) state.sources.set(rel, await api.fs.read(rel));
+    }
+    scheduleIndex();
+  } catch (e) {
+    toast(errMsg(e), 'error');
+  }
+}
+
+async function renamePath(oldRel, newRel) {
+  if (oldRel === newRel) return;
+  await saveAll();
+  try {
+    await api.fs.rename(oldRel, newRel);
+  } catch (e) {
+    toast(errMsg(e), 'error');
+    tree.render();
+    return;
+  }
+  editor.renameDoc(oldRel, newRel);
+  for (const k of [...state.sources.keys()]) {
+    if (k === oldRel || k.startsWith(oldRel + '/')) {
+      state.sources.set(newRel + k.slice(oldRel.length), state.sources.get(k));
+      state.sources.delete(k);
+    }
+  }
+  const proj = await api.project.current();
+  if (proj) {
+    state.project.mainFile = proj.mainFile;
+    tree.setMainFile(proj.mainFile);
+    updateMainInfo();
+  }
+  await refreshTree();
+  if (editor.currentPath) {
+    tree.setSelected(editor.currentPath);
+    $('current-file').textContent = editor.currentPath;
+  }
+}
+
+async function removePath(node) {
+  const ok = await modal({
+    title: node.type === 'dir' ? 'Eliminare la cartella?' : 'Eliminare il file?',
+    body: `"${node.path}" verrà spostato nel Cestino.`,
+    buttons: [{ label: 'Annulla', value: false }, { label: 'Elimina', value: true, danger: true, primary: true }],
+  });
+  if (!ok) return;
+  await saveAll();
+  try {
+    await api.fs.remove(node.path);
+  } catch (e) {
+    toast(errMsg(e), 'error');
+    return;
+  }
+  const wasCurrent = editor.currentPath && (editor.currentPath === node.path || editor.currentPath.startsWith(node.path + '/'));
+  for (const k of [...state.sources.keys()]) if (k === node.path || k.startsWith(node.path + '/')) state.sources.delete(k);
+  editor.dropDoc(node.path);
+  await refreshTree();
+  if (wasCurrent) {
+    if (state.project.mainFile && fileExists(state.project.mainFile)) await openFile(state.project.mainFile);
+    else $('current-file').textContent = 'Nessun file aperto';
+  }
+}
+
+async function setMainFile(rel) {
+  await api.project.setMainFile(rel);
+  state.project.mainFile = rel;
+  tree.setMainFile(rel);
+  updateMainInfo();
+  toast(`${rel} è ora il file principale`, 'ok');
+  compile();
+}
+
+function treeContextMenu(node, e) {
+  if (!state.project) return;
+  let items;
+  if (!node) {
+    items = [
+      { label: 'Nuovo file…', run: () => newFile('') },
+      { label: 'Nuova cartella…', run: () => newFolder('') },
+      { label: 'Importa file…', run: () => importInto('') },
+    ];
+  } else if (node.type === 'dir') {
+    items = [
+      { label: 'Nuovo file qui…', run: () => newFile(node.path) },
+      { label: 'Nuova cartella qui…', run: () => newFolder(node.path) },
+      { label: 'Importa file qui…', run: () => importInto(node.path) },
+      '-',
+      { label: 'Rinomina', run: () => tree.startRename(node.path) },
+      { label: 'Elimina', danger: true, run: () => removePath(node) },
+    ];
+  } else {
+    items = [{ label: 'Apri', run: () => openFile(node.path) }];
+    if (/\.tex$/i.test(node.path) && node.path !== state.project.mainFile) {
+      items.push({ label: 'Imposta come file principale', run: () => setMainFile(node.path) });
+    }
+    items.push('-', { label: 'Rinomina', run: () => tree.startRename(node.path) }, { label: 'Elimina', danger: true, run: () => removePath(node) });
+  }
+  showContextMenu(items, e.clientX, e.clientY);
+}
+
+// ================================================================= compilazione
+function setCompiling(on) {
+  state.compiling = on;
+  const btn = $('btn-compile');
+  btn.classList.toggle('running', on);
+  btn.querySelector('.compile-label').textContent = on ? 'Compilazione…' : 'Compila';
+  btn.querySelector('.compile-icon').textContent = on ? '⟳' : '▶';
+  $('pdf-overlay').hidden = !on;
+}
+
+async function compile(opts = {}) {
+  if (!state.project) return;
+  clearTimeout(autoTimer);
+  if (state.compiling) {
+    state.pendingCompile = true;
+    return;
+  }
+  await saveAll();
+  setCompiling(true);
+  state.rawOutput = '';
+  setStatus('Compilazione in corso…');
+  let res;
+  try {
+    res = await api.compile.run(opts.clean ? { clean: true } : {});
+  } catch (e) {
+    setCompiling(false);
+    setStatus('Errore di compilazione', 'err');
+    toast(errMsg(e), 'error');
+    return;
+  }
+  setCompiling(false);
+
+  if (res.error === 'tectonic-missing') {
+    const ok = await offerTectonic();
+    if (ok) return compile();
+    setStatus('Tectonic non disponibile', 'err');
+    return;
+  }
+  if (res.cancelled) {
+    setStatus('Compilazione interrotta');
+  } else if (res.error) {
+    setStatus(res.error, 'err');
+    toast(res.error, 'error');
+  } else {
+    state.diagnostics = res.diagnostics || [];
+    state.rawOutput = res.output || state.rawOutput;
+    state.rawLog = res.log || '';
+    renderLog();
+    applyDiagnosticsToEditor();
+    const nErr = state.diagnostics.filter((d) => d.severity === 'error').length;
+    const secs = ((res.durationMs || 0) / 1000).toFixed(1);
+    if (res.pdf) {
+      try {
+        await pdf.load(res.pdf, { keepPosition: true });
+        state.hasPdf = true;
+        $('pdf-empty').hidden = true;
+      } catch (e) {
+        toast('PDF non leggibile: ' + errMsg(e), 'error');
+      }
+    }
+    const passes = res.runs > 1 ? ` · ${res.runs} esecuzioni` : '';
+    $('status-compile').textContent = `Ultima compilazione: ${new Date().toLocaleTimeString('it-IT')} · ${secs} s${passes}`;
+    if (res.ok && !nErr) {
+      setStatus(`Compilato in ${secs} s`, 'ok');
+    } else {
+      setStatus(nErr ? `Compilazione con ${nErr} ${nErr === 1 ? 'errore' : 'errori'}` : 'Compilazione non riuscita', 'err');
+      if (!res.pdf || nErr) showLog(true, 'problems');
+    }
+  }
+  if (state.pendingCompile) {
+    state.pendingCompile = false;
+    compile();
+  }
+}
+
+async function offerTectonic() {
+  const choice = await modal({
+    title: 'Tectonic non è installato',
+    html: true,
+    body:
+      'Per compilare serve <strong>Tectonic</strong>, un motore LaTeX completo in un solo eseguibile (~25 MB). ' +
+      'Scarica in automatico i pacchetti LaTeX quando servono.<br><br>' +
+      'Vuoi scaricarlo ora dalle release ufficiali su GitHub?',
+    buttons: [
+      { label: 'Annulla', value: null },
+      { label: 'Scegli eseguibile…', value: 'choose' },
+      { label: 'Scarica Tectonic', value: 'download', primary: true },
+    ],
+  });
+  if (choice === 'choose') {
+    const p = await api.tectonic.chooseExe();
+    return !!p;
+  }
+  if (choice !== 'download') return false;
+  const pm = progressModal('Download di Tectonic', 'Ricerca dell\'ultima versione…');
+  const off = api.tectonic.onProgress((p) => {
+    if (p.phase === 'download') {
+      const mb = (n) => (n / 1048576).toFixed(1);
+      pm.update(p.total ? p.received / p.total : null, `Download: ${mb(p.received)}${p.total ? ' / ' + mb(p.total) : ''} MB`);
+    } else if (p.phase === 'extract') {
+      pm.update(null, 'Estrazione…');
+    }
+  });
+  try {
+    await api.tectonic.download();
+    pm.close();
+    toast('Tectonic installato. La prima compilazione scaricherà i pacchetti necessari.', 'ok', 6000);
+    return true;
+  } catch (e) {
+    pm.close();
+    await modal({ title: 'Download non riuscito', body: errMsg(e) });
+    return false;
+  } finally {
+    off();
+  }
+}
+
+// ================================================================= log e diagnostiche
+function showLog(show, tab) {
+  const panel = $('log-panel');
+  const visible = show ?? panel.hidden;
+  panel.hidden = !visible;
+  $('resizer-log').hidden = !visible;
+  if (tab) selectLogTab(tab);
+}
+
+function selectLogTab(tab) {
+  for (const b of document.querySelectorAll('.log-tabs button[data-tab]')) b.classList.toggle('active', b.dataset.tab === tab);
+  $('log-problems').hidden = tab !== 'problems';
+  $('log-raw').hidden = tab !== 'raw';
+}
+
+const SEV_LABEL = { error: 'Errore', warning: 'Avviso', info: 'Info' };
+
+function renderLog() {
+  const box = $('log-problems');
+  box.replaceChildren();
+  const diags = state.diagnostics;
+  const nErr = diags.filter((d) => d.severity === 'error').length;
+  const nWarn = diags.filter((d) => d.severity === 'warning').length;
+  $('badge-errors').hidden = !nErr;
+  $('badge-errors').textContent = nErr;
+  $('badge-warnings').hidden = !nWarn;
+  $('badge-warnings').textContent = nWarn;
+  if (!diags.length) {
+    box.innerHTML = '<div class="log-empty">Nessun problema. 🎉</div>';
+  }
+  for (const d of diags) {
+    const row = document.createElement('div');
+    row.className = 'diag ' + d.severity;
+    const sev = document.createElement('span');
+    sev.className = 'sev';
+    sev.textContent = SEV_LABEL[d.severity] || d.severity;
+    const msg = document.createElement('span');
+    msg.className = 'msg';
+    msg.textContent = d.message;
+    msg.title = d.raw || d.message;
+    const loc = document.createElement('span');
+    loc.className = 'loc';
+    loc.textContent = d.file ? `${d.file}${d.line ? ':' + d.line : ''}` : '';
+    row.append(sev, msg, loc);
+    row.onclick = () => goToDiagnostic(d);
+    box.appendChild(row);
+  }
+  $('log-raw').textContent = (state.rawOutput || '') + (state.rawLog ? '\n\n──── ' + 'File .log ────\n\n' + state.rawLog : '');
+}
+
+async function goToDiagnostic(d) {
+  if (!d.file || !fileExists(d.file)) {
+    if (d.line && editor.currentPath === state.project?.mainFile) editor.goToLine(d.line);
+    return;
+  }
+  if (editor.currentPath !== d.file) await openFile(d.file);
+  if (d.line) editor.goToLine(d.line);
+}
+
+function applyDiagnosticsToEditor() {
+  const byFile = {};
+  for (const d of state.diagnostics) {
+    if (!d.file || !d.line) continue;
+    (byFile[d.file] ||= []).push(d);
+  }
+  editor.setDiagnostics(byFile);
+}
+
+// ================================================================= SyncTeX
+async function syncForward(line = null, { quiet = false } = {}) {
+  const path = editor.currentPath;
+  if (!path || !/\.tex$/i.test(path)) return;
+  if (!state.hasPdf) {
+    if (!quiet) toast('Compila prima il documento', 'info');
+    return;
+  }
+  try {
+    const r = await api.synctex.forward({ file: path, line: line || editor.cursorLine() });
+    if (r) pdf.highlight(r);
+    else if (!quiet) toast('Nessuna posizione corrispondente nel PDF. Prova a ricompilare.', 'info');
+  } catch (e) {
+    toast('SyncTeX: ' + errMsg(e), 'error');
+  }
+}
+
+async function syncInverse(pt) {
+  try {
+    const r = await api.synctex.inverse(pt);
+    if (!r) {
+      toast('Nessuna riga corrispondente nel sorgente', 'info');
+      return;
+    }
+    if (!fileExists(r.file)) return;
+    if (editor.currentPath !== r.file) await openFile(r.file);
+    editor.goToLine(r.line, { column: r.column });
+  } catch (e) {
+    toast('SyncTeX: ' + errMsg(e), 'error');
+  }
+}
+
+// ================================================================= fase 2: pannelli laterali
+const IMAGE_FILE_RE = /\.(png|jpe?g|pdf|eps|svg|gif)$/i;
+
+function allFiles() {
+  const out = [];
+  const walk = (nodes) => { for (const n of nodes) n.type === 'dir' ? walk(n.children) : out.push(n.path); };
+  walk(state.tree);
+  return out;
+}
+
+function selectSide(tab) {
+  for (const b of document.querySelectorAll('.side-tabs button')) b.classList.toggle('active', b.dataset.side === tab);
+  for (const id of ['files', 'outline', 'search']) $('side-' + id).hidden = id !== tab;
+  state.settings.sidebarTab = tab;
+  api.settings.set({ sidebarTab: tab });
+  if (tab === 'outline') refreshOutline();
+  if (tab === 'search') setTimeout(() => searchPanel.focus(), 0);
+}
+
+let outlinePanel;
+let searchPanel;
+let formatBar;
+let analysisTimer = null;
+let lastOutline = [];
+
+function refreshOutline() {
+  if (!state.project) { outlinePanel?.render([]); return; }
+  try {
+    lastOutline = buildOutline(state.sources, state.project.mainFile);
+    outlinePanel.render(lastOutline);
+    if (editor.currentPath) outlinePanel.setActive(editor.currentPath, editor.cursorLine());
+  } catch (e) {
+    console.error('Struttura:', e);
+  }
+}
+
+function refreshWordCount() {
+  if (!state.project) { $('btn-wordcount').textContent = ''; return; }
+  try {
+    const wc = wordCount(state.sources, state.project.mainFile);
+    $('btn-wordcount').textContent = `${wc.words.toLocaleString('it-IT')} parole`;
+  } catch (e) {
+    console.error('Conteggio parole:', e);
+  }
+}
+
+function scheduleAnalysis() {
+  clearTimeout(analysisTimer);
+  analysisTimer = setTimeout(() => {
+    if (!$('side-outline').hidden) refreshOutline();
+    refreshWordCount();
+  }, 800);
+}
+
+function showWordCount() {
+  if (!state.project) return;
+  const wc = wordCount(state.sources, state.project.mainFile);
+  const n = (v) => (v || 0).toLocaleString('it-IT');
+  const per = Object.entries(wc.perFile || {}).filter(([, v]) => v > 0)
+    .map(([f, v]) => `<tr><td><code>${escapeHtml(f)}</code></td><td>${n(v)}</td></tr>`).join('');
+  modal({
+    title: 'Conteggio parole',
+    html: true,
+    body:
+      '<table class="wc-table">' +
+      `<tr class="total"><td>Parole nel testo</td><td>${n(wc.words)}</td></tr>` +
+      `<tr><td>Parole nei titoli</td><td>${n(wc.headers)}</td></tr>` +
+      `<tr><td>Parole nelle didascalie</td><td>${n(wc.captions)}</td></tr>` +
+      `<tr><td>Formule in linea</td><td>${n(wc.inlineMath)}</td></tr>` +
+      `<tr><td>Formule in evidenza</td><td>${n(wc.displayMath)}</td></tr>` +
+      `<tr><td>Figure</td><td>${n(wc.figures)}</td></tr>` +
+      `<tr><td>Tabelle</td><td>${n(wc.tables)}</td></tr>` +
+      '</table>' +
+      (per ? `<h4 style="margin:16px 0 6px">Per file</h4><table class="wc-table">${per}</table>` : ''),
+  });
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/** Ricarica dal disco i file aperti (dopo sostituzioni o ripristini). */
+async function reloadDocs(files) {
+  for (const f of files || []) {
+    try {
+      const text = await api.fs.read(f);
+      if (/\.(tex|bib)$/i.test(f)) state.sources.set(f, text);
+      if (editor.hasDoc(f)) {
+        editor.replaceDoc(f, text);
+        state.dirty.delete(f);
+      }
+    } catch { /* file rimosso */ }
+  }
+  scheduleIndex();
+  scheduleAnalysis();
+}
+
+// ================================================================= fase 2: layout
+function setLayout(mode) {
+  const ws = $('workspace');
+  ws.classList.remove('layout-editor', 'layout-pdf', 'layout-split');
+  ws.classList.add('layout-' + mode);
+  for (const b of document.querySelectorAll('#layout-seg button')) b.classList.toggle('active', b.dataset.layout === mode);
+  state.settings.layoutMode = mode;
+  api.settings.set({ layoutMode: mode });
+}
+
+// ================================================================= fase 2: cronologia
+let historyPanel = null;
+
+async function openHistory() {
+  if (!state.project) return;
+  await saveAll();
+  await api.history.snapshot(null);
+  const view = $('history-view');
+  view.hidden = false;
+  view.replaceChildren();
+  const host = document.createElement('div');
+  view.appendChild(host);
+  historyPanel?.destroy?.();
+  historyPanel = new HistoryPanel(host, {
+    list: () => api.history.list(),
+    readFile: (id, rel) => api.history.read(id, rel),
+    readCurrent: async (rel) => (editor.hasDoc(rel) ? editor.getText(rel) : api.fs.read(rel).catch(() => '')),
+    onRestoreFile: async (id, rel) => {
+      await api.history.restoreFile(id, rel);
+      await refreshTree();
+      await reloadDocs([rel]);
+      toast(`${rel} ripristinato`, 'ok');
+      historyPanel?.refresh();
+      compile();
+    },
+    onRestoreAll: async (id) => {
+      const files = await api.history.restoreAll(id);
+      await refreshTree();
+      await reloadDocs(files);
+      toast(`Ripristinati ${files.length} file`, 'ok');
+      historyPanel?.refresh();
+      compile();
+    },
+    onLabel: (id, label) => api.history.label(id, label),
+    onClose: closeHistory,
+  });
+  await historyPanel.refresh();
+}
+
+function closeHistory() {
+  $('history-view').hidden = true;
+  historyPanel?.destroy?.();
+  historyPanel = null;
+  $('history-view').replaceChildren();
+}
+
+async function labelVersion() {
+  if (!state.project) return;
+  const label = await modal({
+    title: 'Salva una versione',
+    body: 'Dai un nome a questa versione del progetto (es. "Inviato al relatore").',
+    input: { value: '' },
+    buttons: [{ label: 'Annulla', value: null }, { label: 'Salva versione', value: true, primary: true }],
+  });
+  if (!label) return;
+  await saveAll();
+  await api.history.snapshot(label);
+  toast(`Versione "${label}" salvata`, 'ok');
+}
+
+// ================================================================= fase 2: Zotero
+async function zoteroCite() {
+  if (!state.project) return;
+  const path = editor.currentPath;
+  if (!path || !/\.tex$/i.test(path)) {
+    toast('Apri un file .tex per inserire una citazione', 'info');
+    return;
+  }
+  try {
+    const st = await api.zotero.status();
+    if (!st.running) throw new Error('Zotero non è aperto. Avvialo e riprova.');
+    if (!st.betterBibtex) throw new Error('Per inserire citazioni serve il plugin Better BibTeX in Zotero.');
+    setStatus('Scegli i riferimenti nella finestra di Zotero…');
+    const r = await api.zotero.cite();
+    if (!r.keys.length) { setStatus('Nessuna citazione scelta'); return; }
+    if (editor.currentPath !== path) await openFile(path);
+    editor.insertText(`\\cite{${r.keys.join(',')}}`);
+    await reloadDocs([r.bibFile]);
+    await refreshTree();
+    setStatus(r.added.length ? `Aggiunte ${r.added.length} voci a ${r.bibFile}` : 'Citazione inserita', 'ok');
+  } catch (e) {
+    setStatus('Zotero non disponibile', 'err');
+    toast(errMsg(e), 'error', 7000);
+  }
+}
+
+async function zoteroLibrary() {
+  if (!state.project) return;
+  const ok = await modal({
+    title: 'Importa la libreria di Zotero',
+    body: 'Le voci della tua libreria Zotero che mancano verranno aggiunte al file .bib del progetto (references.bib se esiste). Le voci già presenti non vengono modificate.',
+    buttons: [{ label: 'Annulla', value: false }, { label: 'Importa', value: true, primary: true }],
+  });
+  if (!ok) return;
+  try {
+    setStatus('Importazione da Zotero…');
+    const r = await api.zotero.library();
+    await reloadDocs([r.bibFile]);
+    await refreshTree();
+    setStatus(`${r.added.length} nuove voci in ${r.bibFile}`, 'ok');
+    toast(`Importate ${r.added.length} nuove voci in ${r.bibFile}`, 'ok');
+  } catch (e) {
+    setStatus('Zotero non disponibile', 'err');
+    toast(errMsg(e), 'error', 7000);
+  }
+}
+
+// ================================================================= fase 2: ZIP e progetti
+async function exportZip() {
+  if (!state.project) return;
+  await saveAll();
+  try {
+    const p = await api.archive.exportZip();
+    if (p) toast('Progetto esportato in ' + p, 'ok', 6000);
+  } catch (e) {
+    toast(errMsg(e), 'error');
+  }
+}
+
+async function importZip() {
+  try {
+    const p = await api.archive.importZip();
+    if (p) await openProjectData(p);
+  } catch (e) {
+    toast(errMsg(e), 'error');
+  }
+}
+
+function recentMenu(dir, e) {
+  e.stopPropagation();
+  const name = dir.split(/[\\/]/).pop();
+  const isOpen = state.project && state.project.dir === dir;
+  showContextMenu([
+    { label: 'Apri', run: () => openProjectDir(dir) },
+    { label: 'Apri cartella in Esplora file', run: () => api.projects.reveal(dir) },
+    '-',
+    { label: 'Rinomina…', run: async () => {
+      if (isOpen) return toast('Chiudi prima il progetto', 'info');
+      const nn = await modal({
+        title: 'Rinomina progetto', body: 'Nuovo nome della cartella:',
+        input: { value: name }, buttons: [{ label: 'Annulla', value: null }, { label: 'Rinomina', value: true, primary: true }],
+      });
+      if (!nn || nn === name) return;
+      try { await api.projects.rename(dir, nn); showWelcome(); } catch (err) { toast(errMsg(err), 'error'); }
+    } },
+    { label: 'Duplica', run: async () => {
+      try { const d = await api.projects.duplicate(dir); toast('Creata la copia ' + d.split(/[\\/]/).pop(), 'ok'); showWelcome(); } catch (err) { toast(errMsg(err), 'error'); }
+    } },
+    '-',
+    { label: 'Rimuovi dall\'elenco', run: async () => { await api.projects.forget(dir); showWelcome(); } },
+    { label: 'Elimina (sposta nel Cestino)…', danger: true, run: async () => {
+      if (isOpen) return toast('Chiudi prima il progetto', 'info');
+      const ok = await modal({
+        title: 'Eliminare il progetto?', body: `La cartella "${name}" e tutto il suo contenuto verranno spostati nel Cestino di Windows.`,
+        buttons: [{ label: 'Annulla', value: false }, { label: 'Sposta nel Cestino', value: true, danger: true, primary: true }],
+      });
+      if (!ok) return;
+      try { await api.projects.trash(dir); showWelcome(); } catch (err) { toast(errMsg(err), 'error'); }
+    } },
+  ], e.clientX, e.clientY);
+}
+
+// ================================================================= fase 2: impostazioni
+async function openSettings() {
+  const s = state.settings;
+  const sel = (v, opts) => opts.map(([k, l]) => `<option value="${k}" ${k === v ? 'selected' : ''}>${l}</option>`).join('');
+  const html = `
+  <div class="settings-form">
+    <h4>Editor</h4>
+    <label for="set-theme">Tema</label>
+    <select id="set-theme">${sel(s.theme, [['light', 'Chiaro'], ['dark', 'Scuro']])}</select>
+    <label for="set-size">Dimensione del testo</label>
+    <input id="set-size" type="number" min="10" max="28" value="${s.fontSize || 14}" />
+    <label for="set-font">Carattere</label>
+    <input id="set-font" type="text" placeholder="Predefinito (Cascadia Code, Consolas)" value="${escapeHtml(s.editorFont || '')}" />
+    <label for="set-lh">Interlinea</label>
+    <input id="set-lh" type="number" min="1" max="2.5" step="0.05" value="${s.lineHeight || 1.55}" />
+    <label for="set-keys">Scorciatoie da tastiera</label>
+    <select id="set-keys">${sel(s.keymap || 'default', [['default', 'Standard'], ['vim', 'Vim'], ['emacs', 'Emacs']])}</select>
+    <label for="set-spell">Controllo ortografico</label>
+    <label class="toggle"><input id="set-spell" type="checkbox" ${s.spellcheck !== false ? 'checked' : ''}/> <span>Sottolinea le parole sbagliate (italiano/inglese)</span></label>
+    <h4>Compilazione</h4>
+    <label for="set-auto">Compilazione automatica</label>
+    <label class="toggle"><input id="set-auto" type="checkbox" ${s.autoCompile ? 'checked' : ''}/> <span>Compila mentre scrivi</span></label>
+    <label for="set-delay">Ritardo (ms)</label>
+    <input id="set-delay" type="number" min="500" max="10000" step="100" value="${s.autoCompileDelay || 1500}" />
+    <label for="set-tectonic">Percorso di Tectonic</label>
+    <div class="row-inline"><input id="set-tectonic" type="text" placeholder="Automatico" value="${escapeHtml(s.tectonicPath || '')}" /><button id="set-tectonic-browse" class="tb-btn">Sfoglia…</button></div>
+    <h4>Zotero</h4>
+    <label for="set-zotero">Indirizzo di Zotero</label>
+    <input id="set-zotero" type="text" value="${escapeHtml(s.zoteroUrl || 'http://127.0.0.1:23119')}" />
+    <div class="hint">Serve Zotero aperto con il plugin Better BibTeX per scegliere le citazioni.</div>
+  </div>`;
+  const p = modal({
+    title: 'Impostazioni', html: true, body: html, wide: true,
+    buttons: [{ label: 'Annulla', value: false }, { label: 'Salva', value: true, primary: true }],
+  });
+  $('set-tectonic-browse').onclick = async () => {
+    const exe = await api.tectonic.chooseExe();
+    if (exe) $('set-tectonic').value = exe;
+  };
+  if (!(await p)) return;
+  const num = (id, def) => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : def; };
+  const next = {
+    theme: $('set-theme').value,
+    fontSize: Math.round(num('set-size', 14)),
+    editorFont: $('set-font').value.trim(),
+    lineHeight: num('set-lh', 1.55),
+    keymap: $('set-keys').value,
+    spellcheck: $('set-spell').checked,
+    autoCompile: $('set-auto').checked,
+    autoCompileDelay: Math.round(num('set-delay', 1500)),
+    tectonicPath: $('set-tectonic').value.trim(),
+    zoteroUrl: $('set-zotero').value.trim() || 'http://127.0.0.1:23119',
+  };
+  Object.assign(state.settings, next);
+  await api.settings.set(next);
+  applyTheme(next.theme);
+  applyEditorSettings();
+  $('chk-auto').checked = next.autoCompile;
+  toast('Impostazioni salvate', 'ok');
+}
+
+function applyEditorSettings() {
+  const s = state.settings;
+  editor.setFontSize(s.fontSize || 14);
+  editor.setOptions({ fontFamily: s.editorFont || '', lineHeight: s.lineHeight || 1.55, keymap: s.keymap || 'default', spellcheck: s.spellcheck !== false });
+}
+
+// ================================================================= comandi
+async function exportPdf() {
+  try {
+    const p = await api.pdf.export();
+    if (p) toast('PDF salvato in ' + p, 'ok', 6000);
+  } catch (e) {
+    toast(errMsg(e), 'error');
+  }
+}
+
+function showShortcuts() {
+  const rows = [
+    ['Ctrl+S', 'Salva e compila'], ['Ctrl+Invio', 'Compila'], ['Ctrl+Alt+J', 'Mostra la riga corrente nel PDF'],
+    ['Doppio clic sul PDF', 'Vai alla parola nel sorgente'], ['Doppio clic nell\'editor', 'Mostra il punto nel PDF'],
+    ['Ctrl+Maiusc+F', 'Cerca in tutto il progetto'], ['Ctrl+H', 'Cronologia delle versioni'], ['Ctrl+E', 'Scarica il PDF'],
+    ['Ctrl+Alt+1 / 2 / 3', 'Solo editor / affiancati / solo PDF'], ['Ctrl+,', 'Impostazioni'], ['Ctrl+Spazio', 'Suggerimenti di completamento'],
+    ['Ctrl+B / Ctrl+I', 'Grassetto / corsivo'], ['Ctrl+/', 'Commenta/decommenta'], ['Ctrl+F', 'Trova e sostituisci'],
+    ['Ctrl+L', 'Mostra/nascondi log'], ['Ctrl+Maiusc+T', 'Tema chiaro/scuro'], ['Ctrl+rotellina sul PDF', 'Zoom'],
+    ['F2 sull\'albero', 'Rinomina file'],
+  ];
+  modal({
+    title: 'Scorciatoie da tastiera',
+    html: true,
+    body: '<table style="width:100%;border-collapse:collapse">' +
+      rows.map(([k, v]) => `<tr><td style="padding:3px 12px 3px 0;white-space:nowrap"><code>${k}</code></td><td>${v}</td></tr>`).join('') +
+      '</table>',
+  });
+}
+
+const actions = {
+  'new-project': () => newProject(),
+  'open-project': openProjectDialog,
+  'close-project': closeProject,
+  'new-file': () => state.project && newFile(),
+  save: async () => { await saveAll(); compile(); },
+  compile: () => compile(),
+  'cancel-compile': () => api.compile.cancel(),
+  'compile-clean': () => compile({ clean: true }),
+  'sync-forward': () => syncForward(),
+  'toggle-log': () => showLog(),
+  'toggle-theme': toggleTheme,
+  'pdf-zoom-in': () => pdf.zoomIn(),
+  'pdf-zoom-out': () => pdf.zoomOut(),
+  'pdf-fit-width': () => pdf.fitWidth(),
+  'export-pdf': exportPdf,
+  find: () => editor.openSearch(),
+  shortcuts: showShortcuts,
+  'export-zip': exportZip,
+  'import-zip': importZip,
+  settings: openSettings,
+  'project-search': () => {
+    if (!state.project) return;
+    selectSide('search');
+    const st = editor.view.state;
+    const sel = st.sliceDoc(st.selection.main.from, st.selection.main.to);
+    if (sel && !sel.includes('\n')) searchPanel.setQuery(sel);
+  },
+  'word-count': showWordCount,
+  'show-outline': () => selectSide('outline'),
+  history: () => ($('history-view').hidden ? openHistory() : closeHistory()),
+  'history-label': labelVersion,
+  'zotero-cite': zoteroCite,
+  'zotero-library': zoteroLibrary,
+  'layout-split': () => setLayout('split'),
+  'layout-editor': () => setLayout('editor'),
+  'layout-pdf': () => setLayout('pdf'),
+};
+
+function runAction(a) {
+  if (a && typeof a === 'object') {
+    if (a.action === 'open-recent') openProjectDir(a.dir);
+    return;
+  }
+  actions[a]?.();
+}
+
+// ================================================================= avvio
+async function init() {
+  state.settings = await api.settings.get();
+  applyTheme(state.settings.theme);
+  applyLayout();
+
+  editor = createEditor($('editor'), {
+    onChange: onDocChange,
+    onDblClick: (line) => syncForward(line, { quiet: true }),
+    onCursor: ({ line, col }) => {
+      $('status-cursor').textContent = `Riga ${line}, col ${col}`;
+      if (outlinePanel && !$('side-outline').hidden && editor.currentPath) outlinePanel.setActive(editor.currentPath, line);
+    },
+    getIndex: () => state.index,
+    dark: state.settings.theme === 'dark',
+    fontSize: state.settings.fontSize || 14,
+    fontFamily: state.settings.editorFont,
+    lineHeight: state.settings.lineHeight,
+    keymap: state.settings.keymap,
+    spellcheck: state.settings.spellcheck,
+  });
+
+  tree = new FileTree($('filetree'), {
+    onOpen: (p) => openFile(p),
+    onContextMenu: treeContextMenu,
+    onDropExternal: importDropped,
+    onMove: renamePath,
+    onRename: renamePath,
+  });
+
+  createPdfViewer();
+  setupResizers();
+
+  // fase 2: pannelli, barra di formattazione, layout
+  outlinePanel = new OutlinePanel($('side-outline'), {
+    onSelect: async (file, line) => {
+      if (editor.currentPath !== file) await openFile(file);
+      editor.goToLine(line);
+    },
+  });
+  searchPanel = new SearchPanel($('side-search'), {
+    search: async (opts) => { await saveAll(); return api.search.run(opts); },
+    replaceAll: async (opts) => {
+      await saveAll();
+      const r = await api.search.replace(opts);
+      await reloadDocs(r.files);
+      if (r.count) compile();
+      return r;
+    },
+    onOpen: async (file, line, column, length) => {
+      if (editor.currentPath !== file) await openFile(file);
+      editor.goToLine(line, { column, length });
+    },
+  });
+  formatBar = createFormatBar($('formatbar'), {
+    getView: () => (editor.currentPath && !$('editor').hidden ? editor.view : null),
+    getImages: () => allFiles().filter((f) => IMAGE_FILE_RE.test(f)),
+    getIndex: () => state.index,
+    onZoteroCite: zoteroCite,
+  });
+  for (const b of document.querySelectorAll('.side-tabs button')) b.onclick = () => selectSide(b.dataset.side);
+  for (const b of document.querySelectorAll('#layout-seg button')) b.onclick = () => setLayout(b.dataset.layout);
+  setLayout(state.settings.layoutMode || 'split');
+  selectSide(state.settings.sidebarTab || 'files');
+  $('btn-settings').onclick = openSettings;
+  $('btn-history').onclick = () => actions.history();
+  $('btn-wordcount').onclick = showWordCount;
+  $('pdf-download').onclick = exportPdf;
+  $('welcome-zip').onclick = importZip;
+
+  // toolbar
+  $('btn-compile').onclick = () => (state.compiling ? api.compile.cancel() : compile());
+  $('chk-auto').checked = !!state.settings.autoCompile;
+  $('chk-auto').onchange = (e) => {
+    state.settings.autoCompile = e.target.checked;
+    api.settings.set({ autoCompile: e.target.checked });
+  };
+  $('btn-log').onclick = () => showLog();
+  $('btn-log-close').onclick = () => showLog(false);
+  for (const b of document.querySelectorAll('.log-tabs button[data-tab]')) b.onclick = () => selectLogTab(b.dataset.tab);
+  $('btn-theme').onclick = toggleTheme;
+  $('btn-sync-fwd').onclick = () => syncForward();
+  $('btn-new-file').onclick = () => state.project && newFile();
+  $('btn-new-folder').onclick = () => state.project && newFolder();
+  $('btn-import').onclick = () => state.project && importInto();
+  $('btn-refresh').onclick = refreshTree;
+  $('welcome-open').onclick = openProjectDialog;
+
+  $('pdf-zoom-in').onclick = () => pdf.zoomIn();
+  $('pdf-zoom-out').onclick = () => pdf.zoomOut();
+  $('pdf-fit-width').onclick = () => pdf.fitWidth();
+  $('pdf-fit-page').onclick = () => pdf.fitPage();
+  $('pdf-dark').onclick = () => {
+    state.settings.pdfDark = !state.settings.pdfDark;
+    pdf.setDarkMode(state.settings.pdfDark);
+    $('pdf-dark').classList.toggle('active', state.settings.pdfDark);
+    api.settings.set({ pdfDark: state.settings.pdfDark });
+  };
+
+  // menu progetto
+  const pm = $('project-menu');
+  $('btn-project-menu').onclick = (e) => { e.stopPropagation(); pm.hidden = !pm.hidden; };
+  pm.onclick = (e) => {
+    const a = e.target.closest('button')?.dataset.action;
+    pm.hidden = true;
+    if (a) runAction(a);
+  };
+  document.addEventListener('click', () => { pm.hidden = true; $('context-menu').hidden = true; });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { pm.hidden = true; $('context-menu').hidden = true; }
+  });
+
+  // drag & drop di file esterni sulla finestra → importa nella radice
+  let dragDepth = 0;
+  const isFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  addEventListener('dragenter', (e) => { if (isFiles(e) && state.project) { dragDepth++; $('drop-hint').hidden = false; } });
+  addEventListener('dragleave', (e) => { if (isFiles(e) && --dragDepth <= 0) { dragDepth = 0; $('drop-hint').hidden = true; } });
+  addEventListener('dragover', (e) => e.preventDefault());
+  addEventListener('drop', (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    $('drop-hint').hidden = true;
+    if (e.target.closest?.('#filetree')) return; // gestito dall'albero
+    if (isFiles(e)) importDropped([...e.dataTransfer.files], '');
+  });
+
+  api.onMenu(runAction);
+  api.fs.onChanged(() => refreshTree());
+  api.compile.onOutput((chunk) => {
+    state.rawOutput += chunk;
+    if (!$('log-raw').hidden) $('log-raw').textContent = state.rawOutput;
+    const last = chunk.trim().split('\n').pop();
+    if (last) {
+      if (/download/i.test(last)) setStatus('Tectonic sta scaricando i pacchetti necessari… (solo la prima volta)');
+      $('pdf-overlay').querySelector('span').textContent = last.length > 60 ? 'Compilazione in corso…' : last;
+    }
+  });
+  addEventListener('focus', checkExternalChanges);
+  addEventListener('beforeunload', () => { saveAll(); });
+
+  if (state.settings.lastProject) await openProjectDir(state.settings.lastProject);
+  else await showWelcome();
+
+  const t = await api.tectonic.status();
+  if (!t.path) setStatus('Tectonic non trovato: verrà proposto il download alla prima compilazione');
+}
+
+init().catch((e) => {
+  console.error(e);
+  toast('Errore di avvio: ' + errMsg(e), 'error', 10000);
+});

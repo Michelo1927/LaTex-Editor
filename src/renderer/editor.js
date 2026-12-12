@@ -1,0 +1,338 @@
+// Editor CodeMirror 6 per LaTeX: uno stato per file, tema, diagnostiche, completamento.
+import { EditorState, EditorSelection, Compartment, StateEffect, StateField, Prec, RangeSetBuilder } from '@codemirror/state';
+import {
+  EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
+  drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars,
+  Decoration, ViewPlugin,
+} from '@codemirror/view';
+import { vim } from '@replit/codemirror-vim';
+import { emacs } from '@replit/codemirror-emacs';
+import { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment } from '@codemirror/commands';
+import {
+  StreamLanguage, syntaxHighlighting, defaultHighlightStyle, bracketMatching, foldGutter,
+  foldKeymap, indentOnInput, indentUnit,
+} from '@codemirror/language';
+import { stex } from '@codemirror/legacy-modes/mode/stex';
+import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
+import { searchKeymap, highlightSelectionMatches, openSearchPanel } from '@codemirror/search';
+import { lintGutter, setDiagnostics, lintKeymap } from '@codemirror/lint';
+import { oneDark } from '@codemirror/theme-one-dark';
+import { latexCompletionSource } from './completion.js';
+
+const lightTheme = EditorView.theme({
+  '&': { backgroundColor: '#ffffff', color: '#1f2328' },
+  '.cm-gutters': { backgroundColor: '#f6f7f9', color: '#8a939d', borderRight: '1px solid #e3e6ea' },
+  // La selezione è disegnata DIETRO il testo: la riga attiva deve essere trasparente,
+  // altrimenti la copre. Selezione in azzurro, ben distinta dal verde della riga attiva.
+  '.cm-activeLine': { backgroundColor: 'rgba(47, 143, 70, 0.06)' },
+  '.cm-activeLineGutter': { backgroundColor: '#e6f0e8', color: '#2f8f46' },
+  '.cm-selectionBackground': { backgroundColor: '#d7e4f5 !important' },
+  '&.cm-focused .cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': { backgroundColor: '#b3d1f7 !important' },
+  '.cm-selectionMatch': { backgroundColor: 'rgba(255, 200, 0, 0.25)' },
+  '.cm-cursor': { borderLeftColor: '#1f2328' },
+}, { dark: false });
+
+const darkExtras = EditorView.theme({
+  '&': { backgroundColor: '#1f2227' },
+  '.cm-activeLine': { backgroundColor: 'rgba(255, 255, 255, 0.04)' },
+  '.cm-selectionBackground': { backgroundColor: '#2c3e57 !important' },
+  '&.cm-focused .cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': { backgroundColor: '#34557f !important' },
+  '.cm-selectionMatch': { backgroundColor: 'rgba(255, 200, 0, 0.15)' },
+  '.cm-gutters': { backgroundColor: '#1f2227', borderRight: '1px solid #33383f' },
+}, { dark: true });
+
+const baseTheme = EditorView.theme({
+  '.cm-content': { padding: '8px 0' },
+  '.cm-line': { padding: '0 12px 0 6px' },
+  '.cm-tooltip-autocomplete ul li': { fontFamily: 'var(--font-mono)' },
+  '.cm-completionDetail': { fontStyle: 'normal', opacity: 0.6, marginLeft: '1em' },
+});
+
+// Evidenziazione temporanea di una riga (dopo SyncTeX inverso o clic su un errore).
+const flashEffect = StateEffect.define();
+const flashField = StateField.define({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    deco = deco.map(tr.changes);
+    for (const e of tr.effects) {
+      if (e.is(flashEffect)) {
+        deco = e.value == null ? Decoration.none
+          : Decoration.set([Decoration.line({ class: 'cm-flash-line' }).range(e.value)]);
+      }
+    }
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+// Controllo ortografico: Chromium controlla tutto il testo modificabile; marchiamo con
+// spellcheck=false comandi LaTeX, argomenti "tecnici" (label, ref, cite, file…),
+// formule in linea e commenti, così restano sottolineate solo le parole vere.
+const NO_SPELL_RE = new RegExp([
+  String.raw`\\(?:begin|end|label|ref|eqref|autoref|cref|Cref|pageref|cite\w*|nocite|usepackage|RequirePackage|documentclass|includegraphics|input|include|subfile|import|bibliography\w*|addbibresource|url|href|hypersetup|newcommand|renewcommand|newenvironment|setlength|usetheme|usecolortheme|definecolor|color|textcolor)\*?(?:\[[^\]\n]*\])*(?:\{[^}\n]*\})?`,
+  String.raw`\\[a-zA-Z@]+\*?`,
+  String.raw`\$\$[^$]*\$\$|\$[^$\n]*\$`,
+  String.raw`\\\([^\n]*?\\\)|\\\[[^\n]*?\\\]`,
+  String.raw`(?<!\\)%.*`,
+].join('|'), 'g');
+const noSpellMark = Decoration.mark({ attributes: { spellcheck: 'false' } });
+const noSpellPlugin = ViewPlugin.fromClass(class {
+  constructor(view) { this.decorations = this.build(view); }
+  update(u) { if (u.docChanged || u.viewportChanged) this.decorations = this.build(u.view); }
+  build(view) {
+    const b = new RangeSetBuilder();
+    for (const { from, to } of view.visibleRanges) {
+      const text = view.state.doc.sliceString(from, to);
+      NO_SPELL_RE.lastIndex = 0;
+      let m;
+      while ((m = NO_SPELL_RE.exec(text))) {
+        if (!m[0].length) { NO_SPELL_RE.lastIndex++; continue; }
+        b.add(from + m.index, from + m.index + m[0].length, noSpellMark);
+      }
+    }
+    return b.finish();
+  }
+}, { decorations: (v) => v.decorations });
+
+function wrapWith(cmd) {
+  return (view) => {
+    const changes = view.state.changeByRange((range) => {
+      const text = view.state.sliceDoc(range.from, range.to);
+      const insert = `\\${cmd}{${text}}`;
+      const anchor = range.from + cmd.length + 2;
+      return {
+        changes: { from: range.from, to: range.to, insert },
+        range: range.empty ? EditorSelection.cursor(anchor) : EditorSelection.range(anchor, anchor + text.length),
+      };
+    });
+    view.dispatch(changes, { scrollIntoView: true, userEvent: 'input' });
+    return true;
+  };
+}
+
+export function createEditor(parent, opts) {
+  const {
+    onChange = () => {}, onCursor = () => {}, onDblClick = () => {}, getIndex = () => ({ labels: [], citeKeys: [], files: [] }),
+    dark = false, fontSize = 14,
+  } = opts;
+  let options = {
+    fontFamily: opts.fontFamily || '',
+    lineHeight: opts.lineHeight || 1.55,
+    keymap: opts.keymap || 'default',
+    spellcheck: opts.spellcheck !== false,
+  };
+  const keymapComp = new Compartment();
+  const spellComp = new Compartment();
+
+  const themeComp = new Compartment();
+  const fontComp = new Compartment();
+  const editableComp = new Compartment();
+  let isDark = dark;
+  let size = fontSize;
+  let currentPath = null;
+  const states = new Map(); // path -> EditorState
+  const diagnostics = new Map(); // path -> [{line, severity, message}]
+
+  const themeExt = () => (isDark ? [oneDark, darkExtras] : [lightTheme, syntaxHighlighting(defaultHighlightStyle, { fallback: true })]);
+  const fontExt = () => EditorView.theme({
+    '&': { fontSize: size + 'px' },
+    '.cm-scroller': {
+      lineHeight: String(options.lineHeight),
+      ...(options.fontFamily ? { fontFamily: `${options.fontFamily}, var(--font-mono)` } : {}),
+    },
+  });
+  const keymapExt = () => (options.keymap === 'vim' ? Prec.highest(vim()) : options.keymap === 'emacs' ? Prec.highest(emacs()) : []);
+  const spellExt = () => (options.spellcheck
+    ? [EditorView.contentAttributes.of({ spellcheck: 'true', lang: 'it' }), noSpellPlugin]
+    : EditorView.contentAttributes.of({ spellcheck: 'false' }));
+
+  const extensions = () => [
+    keymapComp.of(keymapExt()),
+    spellComp.of(spellExt()),
+    lineNumbers(),
+    highlightActiveLineGutter(),
+    highlightSpecialChars(),
+    history(),
+    foldGutter(),
+    drawSelection(),
+    dropCursor(),
+    EditorState.allowMultipleSelections.of(true),
+    indentOnInput(),
+    indentUnit.of('  '),
+    bracketMatching(),
+    closeBrackets(),
+    autocompletion({ override: [latexCompletionSource(getIndex)], activateOnTyping: true, maxRenderedOptions: 80 }),
+    rectangularSelection(),
+    crosshairCursor(),
+    highlightActiveLine(),
+    highlightSelectionMatches(),
+    lintGutter(),
+    StreamLanguage.define(stex),
+    EditorView.lineWrapping,
+    flashField,
+    baseTheme,
+    themeComp.of(themeExt()),
+    fontComp.of(fontExt()),
+    editableComp.of(EditorView.editable.of(true)),
+    keymap.of([
+      { key: 'Mod-b', run: wrapWith('textbf') },
+      { key: 'Mod-i', run: wrapWith('textit') },
+      { key: 'Mod-/', run: toggleComment },
+      ...closeBracketsKeymap,
+      ...defaultKeymap,
+      ...searchKeymap,
+      ...historyKeymap,
+      ...foldKeymap,
+      ...completionKeymap,
+      ...lintKeymap,
+      indentWithTab,
+    ]),
+    // Doppio clic nel sorgente → mostra il punto nel PDF (la parola resta selezionata).
+    EditorView.domEventHandlers({
+      dblclick: (e, v) => {
+        if (!currentPath) return false;
+        const pos = v.posAtCoords({ x: e.clientX, y: e.clientY });
+        if (pos != null) setTimeout(() => onDblClick(v.state.doc.lineAt(pos).number), 0);
+        return false;
+      },
+    }),
+    EditorView.updateListener.of((u) => {
+      if (u.docChanged && currentPath) onChange(currentPath, u.state);
+      if (u.selectionSet || u.docChanged) {
+        const pos = u.state.selection.main.head;
+        const line = u.state.doc.lineAt(pos);
+        onCursor({ line: line.number, col: pos - line.from + 1 });
+      }
+    }),
+  ];
+
+  const view = new EditorView({
+    state: EditorState.create({ doc: '', extensions: [...extensions(), EditorView.editable.of(false)] }),
+    parent,
+  });
+
+  function syncConfig() {
+    view.dispatch({
+      effects: [
+        themeComp.reconfigure(themeExt()),
+        fontComp.reconfigure(fontExt()),
+        keymapComp.reconfigure(keymapExt()),
+        spellComp.reconfigure(spellExt()),
+      ],
+    });
+  }
+
+  function applyDiagnostics() {
+    if (!currentPath) return;
+    const list = diagnostics.get(currentPath) || [];
+    const doc = view.state.doc;
+    const diags = [];
+    for (const d of list) {
+      if (!d.line || d.line < 1 || d.line > doc.lines) continue;
+      const ln = doc.line(d.line);
+      diags.push({
+        from: ln.from,
+        to: Math.max(ln.from, ln.to),
+        severity: d.severity === 'info' ? 'info' : d.severity,
+        message: d.message,
+      });
+    }
+    view.dispatch(setDiagnostics(view.state, diags));
+  }
+
+  function saveCurrentState() {
+    if (currentPath) states.set(currentPath, view.state);
+  }
+
+  const api = {
+    view,
+    get currentPath() { return currentPath; },
+    hasDoc: (path) => states.has(path) || path === currentPath,
+    openDoc(path, text) {
+      saveCurrentState();
+      let state = states.get(path);
+      if (!state) state = EditorState.create({ doc: text ?? '', extensions: extensions() });
+      currentPath = path;
+      view.setState(state);
+      syncConfig();
+      applyDiagnostics();
+      const pos = view.state.selection.main.head;
+      view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'center' }) });
+    },
+    closeView() {
+      saveCurrentState();
+      currentPath = null;
+      view.setState(EditorState.create({ doc: '', extensions: [...extensions(), EditorView.editable.of(false)] }));
+      syncConfig();
+    },
+    getText(path = currentPath) {
+      if (path === currentPath) return view.state.doc.toString();
+      const s = states.get(path);
+      return s ? s.doc.toString() : null;
+    },
+    /** Sostituisce il contenuto (es. file modificato all'esterno) mantenendo la cronologia separata. */
+    replaceDoc(path, text) {
+      if (path === currentPath) {
+        const cur = view.state.doc.toString();
+        if (cur === text) return;
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, userEvent: 'external' });
+      } else {
+        states.delete(path);
+      }
+    },
+    reset() {
+      states.clear();
+      diagnostics.clear();
+      api.closeView();
+    },
+    dropDoc(path) {
+      states.delete(path);
+      diagnostics.delete(path);
+      if (path === currentPath) api.closeView();
+    },
+    renameDoc(oldPath, newPath) {
+      const move = (p) => {
+        if (states.has(p)) {
+          const np = newPath + p.slice(oldPath.length);
+          states.set(np, states.get(p));
+          states.delete(p);
+        }
+      };
+      for (const p of [...states.keys()]) if (p === oldPath || p.startsWith(oldPath + '/')) move(p);
+      if (currentPath === oldPath || currentPath?.startsWith(oldPath + '/')) {
+        currentPath = newPath + currentPath.slice(oldPath.length);
+      }
+    },
+    setTheme(darkMode) { isDark = darkMode; syncConfig(); },
+    setFontSize(px) { size = px; syncConfig(); },
+    setOptions(o) { options = { ...options, ...o }; syncConfig(); },
+    setDiagnostics(byFile) {
+      diagnostics.clear();
+      for (const [p, list] of Object.entries(byFile)) diagnostics.set(p, list);
+      applyDiagnostics();
+    },
+    goToLine(line, { flash = true, focus = true, column = null, length = 0 } = {}) {
+      const doc = view.state.doc;
+      const n = Math.min(Math.max(1, line || 1), doc.lines);
+      const ln = doc.line(n);
+      const anchor = column ? Math.min(ln.from + column - 1, ln.to) : ln.from;
+      view.dispatch({
+        selection: { anchor, head: Math.min(anchor + (length || 0), ln.to) },
+        effects: [EditorView.scrollIntoView(ln.from, { y: 'center' }), ...(flash ? [flashEffect.of(ln.from)] : [])],
+      });
+      if (flash) setTimeout(() => view.dispatch({ effects: flashEffect.of(null) }), 1700);
+      if (focus) view.focus();
+    },
+    cursorLine() {
+      return view.state.doc.lineAt(view.state.selection.main.head).number;
+    },
+    focus: () => view.focus(),
+    openSearch: () => openSearchPanel(view),
+    insertText(text) {
+      const { from, to } = view.state.selection.main;
+      view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input' });
+      view.focus();
+    },
+  };
+  return api;
+}

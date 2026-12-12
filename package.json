@@ -1,0 +1,73 @@
+{
+  "name": "latex-editor",
+  "productName": "LaTeX Editor",
+  "version": "0.2.1",
+  "description": "Editor LaTeX desktop in stile Overleaf, con Tectonic",
+  "main": "src/main/main.js",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && electron .",
+    "test": "node --test \"test/*.test.js\" \"test/*.test.mjs\"",
+    "dist": "node build.mjs && electron-builder --win"
+  },
+  "build": {
+    "appId": "local.latexeditor",
+    "productName": "LaTeX Editor",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/main/**",
+      "src/renderer/index.html",
+      "src/renderer/styles.css",
+      "dist/renderer.js",
+      "dist/pdf.worker.mjs",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "LaTeX Editor",
+      "installerLanguages": [
+        "it_IT"
+      ],
+      "language": "1040",
+      "artifactName": "LaTeX-Editor-Setup-${version}.${ext}"
+    }
+  },
+  "devDependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/legacy-modes": "^6.5.5",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/theme-one-dark": "^6.1.3",
+    "@codemirror/view": "^6.44.3",
+    "@replit/codemirror-emacs": "^6.1.0",
+    "@replit/codemirror-vim": "^6.4.0",
+    "codemirror": "^6.0.2",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "pdfjs-dist": "^6.5.438"
+  },
+  "author": "LaTeX Editor"
+}

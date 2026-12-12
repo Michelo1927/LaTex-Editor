@@ -1,0 +1,70 @@
+# LaTeX Editor
+
+Editor LaTeX desktop (Electron) in stile Overleaf: sorgente a sinistra, PDF a destra,
+compilazione con [Tectonic](https://tectonic-typesetting.github.io/).
+
+## Avvio
+
+```powershell
+npm install
+npm start
+```
+
+Al primo avvio, se Tectonic non è installato, l'app propone di scaricarlo (~25 MB) nella
+cartella dati dell'app. La **prima compilazione** di un documento scarica i pacchetti
+LaTeX necessari e può richiedere uno o due minuti; le successive durano pochi secondi.
+
+Altri comandi:
+
+| Comando | Cosa fa |
+|---|---|
+| `npm test` | Test dei moduli (parser del log, SyncTeX, completamento, template, viewer) |
+| `npm run build` | Rigenera soltanto il bundle del renderer in `dist/` |
+| `npm run dist` | Crea l'installer Windows (.exe) con electron-builder in `release/` |
+
+## Funzioni
+
+- **Progetti multi-file**: apri una cartella, crea, rinomina (F2), sposta (trascina) ed
+  elimina file e cartelle (nel Cestino), importa immagini o `.bib` trascinandoli nella
+  finestra, scegli il file principale (clic destro → *Imposta come file principale*).
+- **Template**: documento vuoto, articolo, relazione, presentazione beamer, lettera.
+- **Compilazione**: Ctrl+S o Ctrl+Invio; con *Auto* attivo compila da sola dopo una breve
+  pausa nella scrittura. I file si salvano automaticamente.
+- **Errori**: pannello *Log* con errori e avvisi cliccabili, sottolineature nell'editor e
+  output grezzo di Tectonic.
+- **SyncTeX**: doppio clic su una parola del PDF per andare alla riga (e alla parola) nel
+  sorgente; doppio clic nell'editor, Ctrl+Alt+J o il pulsante ⇥ per evidenziare il punto
+  nel PDF.
+- **Autocompletamento**: comandi, ambienti (`\begin{` crea anche `\end{…}`), `\ref`
+  dalle `\label` del progetto, `\cite` dalle chiavi dei `.bib`, `\input` e
+  `\includegraphics` dai file del progetto. Ctrl+Spazio apre i suggerimenti.
+- **Compilazione incrementale**: tra una compilazione e l'altra vengono conservati i file
+  ausiliari (riferimenti, bibliografia, indice), così di solito basta una sola passata di
+  LaTeX invece di tre. Se qualcosa sembra strano: *Compila → Ricompila da zero*.
+  I pacchetti già scaricati vengono usati senza controllare la rete; quelli mancanti
+  vengono scaricati automaticamente.
+- **Tema** chiaro/scuro (Ctrl+Maiusc+T) ed eventuale inversione dei colori del PDF.
+- **Barra di formattazione** sopra l'editor: titoli, grassetto/corsivo, elenchi, formule,
+  riferimenti e citazioni con ricerca, link, figure (scegliendo un'immagine del progetto) e
+  tabelle (griglia righe × colonne).
+- **Struttura** del documento (scheda *Struttura*), **conteggio parole** (in basso a sinistra)
+  e **cerca e sostituisci in tutto il progetto** (scheda *Cerca*, Ctrl+Maiusc+F).
+- **PDF**: testo selezionabile e copiabile, link cliccabili, pulsante **⬇ PDF** per scaricarlo.
+- **Layout**: solo editor, affiancati o solo PDF (Ctrl+Alt+1/2/3).
+- **Cronologia delle versioni** (🕘, Ctrl+H): versioni automatiche mentre lavori e dopo ogni
+  compilazione riuscita, versioni con etichetta, confronto riga per riga, ripristino di un
+  file o di tutto il progetto.
+- **Zotero** (con il plugin Better BibTeX): *Strumenti → Zotero* o pulsante *Zotero* nella
+  barra, per scegliere le citazioni e aggiungere le voci al `.bib`.
+- **Progetti**: esporta/importa ZIP; dalla schermata iniziale (⋯) rinomina, duplica, rimuovi
+  dall'elenco o sposta nel Cestino.
+- **Impostazioni** (⚙, Ctrl+,): carattere, dimensione, interlinea, tasti Vim/Emacs, controllo
+  ortografico, compilazione automatica, percorso di Tectonic, indirizzo di Zotero.
+
+Il PDF compilato si trova nella cartella dati dell'app; usa il pulsante **⬇ PDF** o *File → Scarica PDF* (Ctrl+E)
+per salvarlo dove vuoi.
+
+## Struttura
+
+Vedi [PROMPT.md](PROMPT.md): contiene la specifica completa, i contratti dei moduli e la
+strategia con sottoagenti Sonnet usata per costruire il progetto.

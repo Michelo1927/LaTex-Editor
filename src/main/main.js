@@ -1,0 +1,761 @@
+// Processo principale Electron: finestra, protocollo app://, menu, IPC.
+const { app, BrowserWindow, ipcMain, dialog, Menu, protocol, net, shell, nativeTheme, session } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const { pathToFileURL } = require('url');
+
+const project = require('./project');
+const tectonic = require('./tectonic');
+const { parseDiagnostics } = require('./logparser');
+const synctex = require('./synctex');
+const { templates } = require('./templates');
+const archive = require('./archive');
+const search = require('./search');
+const { createHistory } = require('./history');
+const zotero = require('./zotero');
+
+const APP_ROOT = path.resolve(__dirname, '..', '..');
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+]);
+
+// ---------------------------------------------------------------- impostazioni
+const DEFAULT_SETTINGS = {
+  theme: 'light',
+  autoCompile: true,
+  autoCompileDelay: 1500,
+  fontSize: 14,
+  editorFont: '',
+  lineHeight: 1.55,
+  keymap: 'default', // default | vim | emacs
+  spellcheck: true,
+  spellLangs: ['it-IT', 'en-US'],
+  layoutMode: 'split', // split | editor | pdf
+  sidebarTab: 'files',
+  zoteroUrl: 'http://127.0.0.1:23119',
+  tectonicPath: '',
+  pdfDark: false,
+  layout: { sidebar: 240, pdf: 0.45, log: 220 },
+  recent: [],
+  lastProject: null,
+  projects: {}, // dir -> { mainFile, lastFile }
+  windowBounds: null,
+};
+
+let settingsPath;
+let settings = { ...DEFAULT_SETTINGS };
+
+function loadSettings() {
+  settingsPath = path.join(app.getPath('userData'), 'settings.json');
+  try {
+    settings = { ...DEFAULT_SETTINGS, ...JSON.parse(fs.readFileSync(settingsPath, 'utf8')) };
+  } catch {
+    settings = { ...DEFAULT_SETTINGS };
+  }
+}
+
+let saveTimer = null;
+function saveSettings() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
+    } catch (e) {
+      console.error('Impossibile salvare le impostazioni:', e);
+    }
+  }, 200);
+}
+
+// ---------------------------------------------------------------- stato
+let win = null;
+let current = null; // { dir, name, mainFile }
+let syncCache = null; // { path, data }
+let lastSynctexPath = null;
+let watcher = null;
+let watchTimer = null;
+
+function send(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+function requireProject() {
+  if (!current) throw new Error('Nessun progetto aperto');
+  return current;
+}
+
+function dirHash(dir) {
+  return crypto.createHash('sha1').update(path.resolve(dir).toLowerCase()).digest('hex').slice(0, 12);
+}
+
+function outDirFor(dir) {
+  return path.join(app.getPath('userData'), 'build', dirHash(dir));
+}
+
+// ---------------------------------------------------------------- cronologia
+// Una versione automatica al massimo ogni 2 minuti mentre si lavora, una dopo ogni
+// compilazione riuscita e una all'apertura del progetto (solo se qualcosa è cambiato).
+let history = null;
+let lastSnapshot = 0;
+let snapTimer = null;
+const SNAP_INTERVAL = 2 * 60 * 1000;
+
+async function snapshotNow(opts = {}) {
+  if (!current || !history) return null;
+  clearTimeout(snapTimer);
+  snapTimer = null;
+  try {
+    const files = project.flattenFiles(await project.listTree(current.dir));
+    const v = await history.snapshot(current.dir, files, opts);
+    lastSnapshot = Date.now();
+    if (v) send('history:changed');
+    return v;
+  } catch (e) {
+    console.error('Cronologia:', e);
+    return null;
+  }
+}
+
+function scheduleSnapshot() {
+  if (!history || snapTimer) return;
+  const wait = Math.max(0, SNAP_INTERVAL - (Date.now() - lastSnapshot));
+  snapTimer = setTimeout(() => snapshotNow(), wait);
+}
+
+function addRecent(dir) {
+  settings.recent = [dir, ...settings.recent.filter((d) => d !== dir)].slice(0, 10);
+  settings.lastProject = dir;
+  saveSettings();
+  buildMenu();
+}
+
+function startWatcher(dir) {
+  if (watcher) watcher.close();
+  watcher = null;
+  try {
+    watcher = fs.watch(dir, { recursive: true }, (_evt, filename) => {
+      if (filename && /(^|[\\/])\./.test(filename)) return;
+      clearTimeout(watchTimer);
+      watchTimer = setTimeout(() => send('fs:changed'), 300);
+    });
+    watcher.on('error', () => {});
+  } catch { /* fs.watch ricorsivo non disponibile */ }
+}
+
+async function openProject(dir) {
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error('Cartella non trovata: ' + dir);
+  const tree = await project.listTree(dir);
+  const saved = settings.projects[dir] || {};
+  let mainFile = saved.mainFile;
+  if (!mainFile || !fs.existsSync(path.join(dir, mainFile))) mainFile = await project.detectMainFile(dir, tree);
+  current = { dir, name: path.basename(dir), mainFile };
+  settings.projects[dir] = { ...saved, mainFile };
+  syncCache = null;
+  lastSynctexPath = null;
+  addRecent(dir);
+  startWatcher(dir);
+  clearTimeout(snapTimer);
+  snapTimer = null;
+  history = createHistory({ storeDir: path.join(app.getPath('userData'), 'history', dirHash(dir)) });
+  lastSnapshot = 0;
+  snapshotNow();
+  if (win) win.setTitle(`${current.name} — LaTeX Editor`);
+  const sources = await project.readIndexSources(dir, tree);
+  return { ...current, tree, lastFile: saved.lastFile || null, sources };
+}
+
+// ---------------------------------------------------------------- menu
+function buildMenu() {
+  const m = (action) => () => send('menu', action);
+  const recent = settings.recent.length
+    ? settings.recent.map((d) => ({ label: d, click: () => send('menu', { action: 'open-recent', dir: d }) }))
+    : [{ label: '(nessuno)', enabled: false }];
+  const template = [
+    {
+      label: 'File',
+      submenu: [
+        { label: 'Nuovo progetto…', accelerator: 'CmdOrCtrl+Shift+N', click: m('new-project') },
+        { label: 'Apri progetto…', accelerator: 'CmdOrCtrl+O', click: m('open-project') },
+        { label: 'Progetti recenti', submenu: recent },
+        { type: 'separator' },
+        { label: 'Nuovo file', accelerator: 'CmdOrCtrl+N', click: m('new-file') },
+        { label: 'Salva', accelerator: 'CmdOrCtrl+S', click: m('save') },
+        { label: 'Apri cartella del progetto', click: () => current && shell.openPath(current.dir) },
+        { label: 'Scarica PDF…', accelerator: 'CmdOrCtrl+E', click: m('export-pdf') },
+        { label: 'Esporta progetto (ZIP)…', click: m('export-zip') },
+        { label: 'Importa progetto da ZIP…', click: m('import-zip') },
+        { type: 'separator' },
+        { label: 'Impostazioni…', accelerator: 'CmdOrCtrl+,', click: m('settings') },
+        { type: 'separator' },
+        { label: 'Esci', role: 'quit' },
+      ],
+    },
+    {
+      label: 'Modifica',
+      submenu: [
+        { label: 'Annulla', role: 'undo' },
+        { label: 'Ripeti', role: 'redo' },
+        { type: 'separator' },
+        { label: 'Taglia', role: 'cut' },
+        { label: 'Copia', role: 'copy' },
+        { label: 'Incolla', role: 'paste' },
+        { label: 'Seleziona tutto', role: 'selectAll' },
+        { type: 'separator' },
+        { label: 'Trova e sostituisci', accelerator: 'CmdOrCtrl+F', click: m('find') },
+        { label: 'Cerca nel progetto', accelerator: 'CmdOrCtrl+Shift+F', click: m('project-search') },
+      ],
+    },
+    {
+      label: 'Compila',
+      submenu: [
+        { label: 'Compila', accelerator: 'CmdOrCtrl+Enter', click: m('compile') },
+        { label: 'Ricompila da zero', click: m('compile-clean') },
+        { label: 'Interrompi compilazione', click: m('cancel-compile') },
+        { type: 'separator' },
+        { label: 'Mostra nel PDF (SyncTeX)', accelerator: 'CmdOrCtrl+Alt+J', click: m('sync-forward') },
+        { label: 'Mostra/nascondi log', accelerator: 'CmdOrCtrl+L', click: m('toggle-log') },
+      ],
+    },
+    {
+      label: 'Strumenti',
+      submenu: [
+        { label: 'Conteggio parole', click: m('word-count') },
+        { label: 'Struttura del documento', click: m('show-outline') },
+        { label: 'Cronologia delle versioni', accelerator: 'CmdOrCtrl+H', click: m('history') },
+        { label: 'Salva una versione con etichetta…', click: m('history-label') },
+        { type: 'separator' },
+        { label: 'Zotero: inserisci citazione…', click: m('zotero-cite') },
+        { label: 'Zotero: importa la libreria nel .bib…', click: m('zotero-library') },
+      ],
+    },
+    {
+      label: 'Visualizza',
+      submenu: [
+        { label: 'Editor e PDF affiancati', accelerator: 'CmdOrCtrl+Alt+2', click: m('layout-split') },
+        { label: 'Solo editor', accelerator: 'CmdOrCtrl+Alt+1', click: m('layout-editor') },
+        { label: 'Solo PDF', accelerator: 'CmdOrCtrl+Alt+3', click: m('layout-pdf') },
+        { type: 'separator' },
+        { label: 'Tema chiaro/scuro', accelerator: 'CmdOrCtrl+Shift+T', click: m('toggle-theme') },
+        { label: 'Ingrandisci PDF', accelerator: 'CmdOrCtrl+=', click: m('pdf-zoom-in') },
+        { label: 'Riduci PDF', accelerator: 'CmdOrCtrl+-', click: m('pdf-zoom-out') },
+        { label: 'Adatta PDF alla larghezza', accelerator: 'CmdOrCtrl+0', click: m('pdf-fit-width') },
+        { type: 'separator' },
+        { label: 'Ricarica', role: 'reload' },
+        { label: 'Strumenti per sviluppatori', role: 'toggleDevTools' },
+        { label: 'Schermo intero', role: 'togglefullscreen' },
+      ],
+    },
+    {
+      label: 'Aiuto',
+      submenu: [
+        { label: 'Scorciatoie da tastiera', click: m('shortcuts') },
+        { label: 'Sito di Tectonic', click: () => shell.openExternal('https://tectonic-typesetting.github.io/') },
+        {
+          label: 'Informazioni',
+          click: () =>
+            dialog.showMessageBox(win, {
+              type: 'info',
+              title: 'LaTeX Editor',
+              message: `LaTeX Editor ${app.getVersion()}`,
+              detail: `Editor LaTeX in stile Overleaf.\nElectron ${process.versions.electron} · Node ${process.versions.node}`,
+            }),
+        },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+// ---------------------------------------------------------------- diagnostiche
+// Messaggi generici di Tectonic ("the XeTeX engine had an unrecoverable error"…) e
+// avvisi innocui su "nullfont" (tipici di beamer) diventano info, così in cima restano
+// gli errori con file e riga. Rimuove anche i duplicati esatti.
+const GENERIC_RE = /something bad happened inside|unrecoverable error|halted on potentially-recoverable|you may need to load the `fontspec`|choose a different font that covers/i;
+function tidyDiagnostics(list) {
+  const hasSpecificError = list.some((d) => d.severity === 'error' && d.file && d.line);
+  const seen = new Set();
+  const out = [];
+  for (const d of list) {
+    let severity = d.severity;
+    if (GENERIC_RE.test(d.message) && (hasSpecificError || severity !== 'error')) severity = 'info';
+    if (/nullfont/i.test(d.message) && severity === 'warning') severity = 'info';
+    const key = `${severity}|${d.file}|${d.line}|${d.message}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...d, severity });
+  }
+  const rank = { error: 0, warning: 1, info: 2 };
+  return out.sort((a, b) => rank[a.severity] - rank[b.severity]);
+}
+
+// ---------------------------------------------------------------- IPC
+function handle(channel, fn) {
+  ipcMain.handle(channel, async (_e, ...args) => fn(...args));
+}
+
+function registerIpc() {
+  // progetto
+  handle('project:openDialog', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Apri progetto LaTeX', properties: ['openDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    return openProject(r.filePaths[0]);
+  });
+  handle('project:open', (dir) => openProject(dir));
+  handle('project:templates', () => templates.map(({ id, name, description }) => ({ id, name, description })));
+  handle('project:createFromTemplate', async (templateId) => {
+    const tpl = templates.find((t) => t.id === templateId) || templates[0];
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Crea nuovo progetto',
+      buttonLabel: 'Crea progetto',
+      defaultPath: path.join(app.getPath('documents'), 'Progetti LaTeX', tpl.id === 'vuoto' ? 'nuovo-progetto' : tpl.id),
+      properties: ['createDirectory', 'showOverwriteConfirmation'],
+    });
+    if (r.canceled || !r.filePath) return null;
+    const dir = r.filePath;
+    if (fs.existsSync(dir) && fs.readdirSync(dir).length > 0) {
+      throw new Error('La cartella scelta esiste già e non è vuota');
+    }
+    fs.mkdirSync(dir, { recursive: true });
+    for (const [rel, content] of Object.entries(tpl.files)) {
+      await project.writeText(dir, rel, content);
+    }
+    settings.projects[dir] = { mainFile: tpl.mainFile, lastFile: tpl.mainFile };
+    return openProject(dir);
+  });
+  handle('project:recent', () => settings.recent.filter((d) => fs.existsSync(d)));
+  handle('project:current', () => current);
+  handle('project:close', () => {
+    current = null;
+    settings.lastProject = null;
+    saveSettings();
+    if (watcher) watcher.close();
+    watcher = null;
+    if (win) win.setTitle('LaTeX Editor');
+  });
+  handle('project:setMainFile', (rel) => {
+    const p = requireProject();
+    p.mainFile = rel;
+    settings.projects[p.dir] = { ...(settings.projects[p.dir] || {}), mainFile: rel };
+    saveSettings();
+    return rel;
+  });
+  handle('project:setLastFile', (rel) => {
+    if (!current) return;
+    settings.projects[current.dir] = { ...(settings.projects[current.dir] || {}), lastFile: rel };
+    saveSettings();
+  });
+
+  // filesystem
+  handle('fs:tree', () => project.listTree(requireProject().dir));
+  handle('fs:read', (rel) => project.readText(requireProject().dir, rel));
+  handle('fs:readBinary', (rel) => project.readBinary(requireProject().dir, rel));
+  handle('fs:write', async (rel, text) => {
+    await project.writeText(requireProject().dir, rel, text);
+    scheduleSnapshot();
+  });
+  handle('fs:createFile', (rel, text) => project.createFile(requireProject().dir, rel, text || ''));
+  handle('fs:createFolder', (rel) => project.createFolder(requireProject().dir, rel));
+  handle('fs:rename', async (rel, newRel) => {
+    const p = requireProject();
+    await project.rename(p.dir, rel, newRel);
+    if (p.mainFile === rel) {
+      p.mainFile = newRel;
+      settings.projects[p.dir].mainFile = newRel;
+      saveSettings();
+    } else if (p.mainFile && p.mainFile.startsWith(rel + '/')) {
+      p.mainFile = newRel + p.mainFile.slice(rel.length);
+      settings.projects[p.dir].mainFile = p.mainFile;
+      saveSettings();
+    }
+  });
+  handle('fs:remove', async (rel) => {
+    await project.remove(requireProject().dir, rel, (abs) => shell.trashItem(abs));
+    scheduleSnapshot();
+  });
+  handle('fs:importDialog', async (targetDir) => {
+    const p = requireProject();
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Importa file nel progetto',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: 'File supportati', extensions: ['tex', 'bib', 'png', 'jpg', 'jpeg', 'pdf', 'eps', 'svg', 'sty', 'cls', 'bst', 'csv', 'txt'] },
+        { name: 'Tutti i file', extensions: ['*'] },
+      ],
+    });
+    if (r.canceled) return [];
+    return project.importPaths(p.dir, r.filePaths, targetDir);
+  });
+  handle('fs:importPaths', (absPaths, targetDir) => project.importPaths(requireProject().dir, absPaths, targetDir));
+  handle('fs:indexSources', async () => {
+    const p = requireProject();
+    return project.readIndexSources(p.dir, await project.listTree(p.dir));
+  });
+
+  // compilazione
+  handle('compile:run', async (opts = {}) => {
+    const p = requireProject();
+    if (!p.mainFile) return { ok: false, error: 'Nessun file principale .tex nel progetto', diagnostics: [] };
+    const tectonicPath = await tectonic.findTectonic({
+      userDataDir: app.getPath('userData'),
+      customPath: settings.tectonicPath,
+    });
+    if (!tectonicPath) return { ok: false, error: 'tectonic-missing', diagnostics: [] };
+    const outDir = outDirFor(p.dir);
+    fs.mkdirSync(outDir, { recursive: true });
+    const res = await tectonic.compile({
+      tectonicPath,
+      projectDir: p.dir,
+      mainFile: p.mainFile,
+      outDir,
+      incremental: !(opts && opts.clean),
+      offline: settings.offlineCompile !== false,
+      onOutput: (chunk) => send('compile:output', chunk),
+    });
+    if (res.cancelled) return { ok: false, cancelled: true, diagnostics: [] };
+    let log = '';
+    if (res.logPath && fs.existsSync(res.logPath)) {
+      try { log = fs.readFileSync(res.logPath, 'utf8'); } catch { /* ignore */ }
+    }
+    let diagnostics = [];
+    try {
+      diagnostics = tidyDiagnostics(parseDiagnostics({ log, stderr: res.stderr || '', projectDir: p.dir }));
+    } catch (e) {
+      console.error('Errore nel parser del log:', e);
+    }
+    let pdf = null;
+    if (res.pdfPath && fs.existsSync(res.pdfPath)) pdf = new Uint8Array(fs.readFileSync(res.pdfPath));
+    if (res.synctexPath) {
+      lastSynctexPath = res.synctexPath;
+      syncCache = null;
+    }
+    const hasErrors = diagnostics.some((d) => d.severity === 'error');
+    if (res.ok && pdf && !hasErrors) snapshotNow();
+    return {
+      ok: !!res.ok && !!pdf,
+      hasErrors,
+      exitCode: res.exitCode,
+      pdf,
+      diagnostics,
+      log,
+      output: (res.stdout || '') + (res.stderr || ''),
+      durationMs: res.durationMs,
+      runs: res.runs,
+      mode: res.mode,
+    };
+  });
+  handle('compile:cancel', () => tectonic.cancelCompile());
+
+  // Tectonic
+  handle('tectonic:status', async () => ({
+    path: await tectonic.findTectonic({ userDataDir: app.getPath('userData'), customPath: settings.tectonicPath }),
+  }));
+  handle('tectonic:download', () =>
+    tectonic.downloadTectonic({
+      userDataDir: app.getPath('userData'),
+      onProgress: (p) => send('tectonic:progress', p),
+    }),
+  );
+  handle('tectonic:chooseExe', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Seleziona l\'eseguibile di Tectonic',
+      properties: ['openFile'],
+      filters: process.platform === 'win32' ? [{ name: 'Eseguibili', extensions: ['exe'] }] : [],
+    });
+    if (r.canceled || !r.filePaths[0]) return null;
+    settings.tectonicPath = r.filePaths[0];
+    saveSettings();
+    return settings.tectonicPath;
+  });
+
+  // SyncTeX
+  async function getSync() {
+    if (!current || !lastSynctexPath || !fs.existsSync(lastSynctexPath)) return null;
+    if (!syncCache || syncCache.path !== lastSynctexPath) {
+      syncCache = { path: lastSynctexPath, data: await synctex.loadSynctex(lastSynctexPath, { baseDir: current.dir }) };
+    }
+    return syncCache.data;
+  }
+  handle('synctex:forward', async ({ file, line }) => {
+    const data = await getSync();
+    if (!data) return null;
+    const abs = project.resolveSafe(current.dir, file);
+    // forwardSearch guarda ±5 righe; per il preambolo o righe vuote proseguiamo in avanti.
+    for (let l = line; l < line + 400; l += 11) {
+      const r = synctex.forwardSearch(data, { file: abs, line: l });
+      if (r) return r;
+    }
+    return null;
+  });
+  handle('synctex:inverse', async ({ page, x, y, word }) => {
+    const data = await getSync();
+    if (!data) return null;
+    const r = synctex.inverseSearch(data, { page, x, y });
+    if (!r || !r.file) return null;
+    const relOf = (abs) => {
+      const rel = project.toRel(current.dir, abs);
+      return rel.startsWith('..') || path.isAbsolute(rel) ? null : rel;
+    };
+    // Affina con la parola cliccata, provando anche gli altri file/righe sulla stessa riga.
+    if (word) {
+      for (const c of [r, ...(r.alternatives || [])]) {
+        const rel = relOf(c.file);
+        if (!rel) continue;
+        let lines;
+        try { lines = (await project.readText(current.dir, rel)).split(/\r?\n/); } catch { continue; }
+        const fine = synctex.refineWithWord(lines, c.line, word);
+        if (fine.column) return { file: rel, line: fine.line, column: fine.column };
+      }
+    }
+    const rel = relOf(r.file);
+    return rel ? { file: rel, line: r.line, column: null } : null;
+  });
+
+  // esporta PDF
+  handle('pdf:export', async () => {
+    const p = requireProject();
+    const base = path.basename(p.mainFile || 'documento.tex', '.tex');
+    const src = path.join(outDirFor(p.dir), base + '.pdf');
+    if (!fs.existsSync(src)) throw new Error('Nessun PDF compilato da esportare');
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Esporta PDF',
+      defaultPath: path.join(p.dir, base + '.pdf'),
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    });
+    if (r.canceled || !r.filePath) return null;
+    fs.copyFileSync(src, r.filePath);
+    return r.filePath;
+  });
+
+  // ZIP
+  handle('archive:export', async () => {
+    const p = requireProject();
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Esporta progetto (ZIP)',
+      defaultPath: path.join(app.getPath('downloads'), p.name + '.zip'),
+      filters: [{ name: 'Archivio ZIP', extensions: ['zip'] }],
+    });
+    if (r.canceled || !r.filePath) return null;
+    await archive.exportZip(p.dir, r.filePath);
+    return r.filePath;
+  });
+  handle('archive:import', async () => {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Importa progetto da ZIP',
+      properties: ['openFile'],
+      filters: [{ name: 'Archivio ZIP', extensions: ['zip'] }],
+    });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const zip = r.filePaths[0];
+    const d = await dialog.showSaveDialog(win, {
+      title: 'Cartella del nuovo progetto',
+      buttonLabel: 'Crea progetto',
+      defaultPath: path.join(app.getPath('documents'), 'Progetti LaTeX', path.basename(zip, '.zip')),
+      properties: ['createDirectory'],
+    });
+    if (d.canceled || !d.filePath) return null;
+    const dir = await archive.importZip(zip, d.filePath);
+    return openProject(dir);
+  });
+
+  // gestione progetti (schermata iniziale)
+  const forget = (dir) => {
+    settings.recent = settings.recent.filter((d) => d !== dir);
+    delete settings.projects[dir];
+    if (settings.lastProject === dir) settings.lastProject = null;
+    saveSettings();
+    buildMenu();
+  };
+  const ensureNotOpen = (dir) => {
+    if (current && path.resolve(current.dir) === path.resolve(dir)) throw new Error('Chiudi prima il progetto');
+  };
+  handle('projects:reveal', (dir) => shell.openPath(dir));
+  handle('projects:forget', (dir) => forget(dir));
+  handle('projects:rename', async (dir, newName) => {
+    ensureNotOpen(dir);
+    if (!newName || /[\\/:*?"<>|]/.test(newName)) throw new Error('Nome non valido');
+    const dest = path.join(path.dirname(dir), newName);
+    if (fs.existsSync(dest)) throw new Error(`Esiste già una cartella "${newName}"`);
+    await fs.promises.rename(dir, dest);
+    settings.recent = settings.recent.map((d) => (d === dir ? dest : d));
+    if (settings.projects[dir]) { settings.projects[dest] = settings.projects[dir]; delete settings.projects[dir]; }
+    saveSettings();
+    buildMenu();
+    return dest;
+  });
+  handle('projects:duplicate', async (dir) => {
+    let dest = dir + ' (copia)';
+    for (let i = 2; fs.existsSync(dest); i++) dest = `${dir} (copia ${i})`;
+    await fs.promises.cp(dir, dest, { recursive: true, filter: (src) => !/[\\/]\.git([\\/]|$)/.test(src) });
+    settings.recent = [settings.recent[0], dest, ...settings.recent.slice(1)].filter(Boolean);
+    settings.recent = [...new Set(settings.recent)].slice(0, 20);
+    if (settings.projects[dir]) settings.projects[dest] = { ...settings.projects[dir] };
+    saveSettings();
+    buildMenu();
+    return dest;
+  });
+  handle('projects:trash', async (dir) => {
+    ensureNotOpen(dir);
+    await shell.trashItem(dir);
+    forget(dir);
+  });
+
+  // ricerca nel progetto
+  const textFiles = async () =>
+    project.flattenFiles(await project.listTree(requireProject().dir)).filter((f) => project.isTextFile(f));
+  handle('search:run', async (opts) => search.searchProject(requireProject().dir, await textFiles(), opts));
+  handle('search:replace', async (opts) => {
+    const r = await search.replaceInProject(requireProject().dir, await textFiles(), opts);
+    if (r.count) scheduleSnapshot();
+    return r;
+  });
+
+  // cronologia
+  const needHistory = () => {
+    requireProject();
+    if (!history) throw new Error('Cronologia non disponibile');
+    return history;
+  };
+  handle('history:list', () => needHistory().list());
+  handle('history:read', (id, rel) => needHistory().readFile(id, rel));
+  handle('history:label', (id, label) => needHistory().setLabel(id, label));
+  handle('history:snapshot', (label) => snapshotNow({ label: label || null, auto: !label }));
+  handle('history:restoreFile', async (id, rel) => {
+    await snapshotNow(); // salva lo stato attuale prima di ripristinare
+    await needHistory().restoreFile(current.dir, id, rel);
+  });
+  handle('history:restoreAll', async (id) => {
+    await snapshotNow();
+    return needHistory().restoreAll(current.dir, id);
+  });
+
+  // Zotero
+  const bibTarget = async (rel) => {
+    const p = requireProject();
+    if (rel) return rel;
+    const bibs = project.flattenFiles(await project.listTree(p.dir)).filter((f) => /\.bib$/i.test(f));
+    return bibs.includes('references.bib') ? 'references.bib' : bibs[0] || 'references.bib';
+  };
+  const mergeInto = async (rel, incoming) => {
+    const p = requireProject();
+    let existing = '';
+    try { existing = await project.readText(p.dir, rel); } catch { /* nuovo file */ }
+    const { text, added } = zotero.mergeBib(existing, incoming);
+    if (added.length) await project.writeText(p.dir, rel, text);
+    return added;
+  };
+  handle('zotero:status', () => zotero.status({ baseUrl: settings.zoteroUrl }));
+  handle('zotero:cite', async (bibRel) => {
+    const rel = await bibTarget(bibRel);
+    const { keys, bib } = await zotero.pickCitation({ baseUrl: settings.zoteroUrl });
+    if (win) win.focus();
+    const added = keys.length ? await mergeInto(rel, bib) : [];
+    return { keys, added, bibFile: rel };
+  });
+  handle('zotero:library', async (bibRel) => {
+    const rel = await bibTarget(bibRel);
+    const bib = await zotero.exportLibrary({ baseUrl: settings.zoteroUrl });
+    const added = await mergeInto(rel, bib);
+    return { added, bibFile: rel };
+  });
+
+  // impostazioni
+  handle('settings:get', () => {
+    const { recent, projects, windowBounds, ...rest } = settings;
+    return rest;
+  });
+  handle('settings:set', (partial) => {
+    settings = { ...settings, ...partial };
+    if (partial.theme) nativeTheme.themeSource = partial.theme;
+    if (partial.spellLangs) applySpellLangs();
+    saveSettings();
+  });
+  handle('shell:openExternal', (url) => {
+    if (/^https?:\/\//.test(url)) shell.openExternal(url);
+  });
+}
+
+function applySpellLangs() {
+  try {
+    const avail = session.defaultSession.availableSpellCheckerLanguages || [];
+    const langs = (settings.spellLangs || []).filter((l) => !avail.length || avail.includes(l));
+    // Su Windows si usa il correttore del sistema: le lingue vengono scelte da Windows.
+    if (process.platform !== 'win32' && langs.length) session.defaultSession.setSpellCheckerLanguages(langs);
+  } catch (e) {
+    console.error('Correttore ortografico:', e);
+  }
+}
+
+// ---------------------------------------------------------------- finestra
+function createWindow() {
+  const b = settings.windowBounds || { width: 1440, height: 900 };
+  nativeTheme.themeSource = settings.theme === 'dark' ? 'dark' : 'light';
+  win = new BrowserWindow({
+    ...b,
+    minWidth: 900,
+    minHeight: 560,
+    autoHideMenuBar: true,
+    title: 'LaTeX Editor',
+    backgroundColor: settings.theme === 'dark' ? '#1e2126' : '#f4f5f7',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+  win.once('ready-to-show', () => win.show());
+  win.on('close', () => {
+    settings.windowBounds = win.getBounds();
+    try { fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2)); } catch { /* ignore */ }
+  });
+  // Link esterni nel browser di sistema, mai nuove finestre Electron.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith('app://')) e.preventDefault();
+  });
+  // Menu contestuale: suggerimenti ortografici + taglia/copia/incolla.
+  win.webContents.on('context-menu', (_e, params) => {
+    const items = [];
+    if (params.misspelledWord) {
+      for (const s of params.dictionarySuggestions.slice(0, 6)) {
+        items.push({ label: s, click: () => win.webContents.replaceMisspelling(s) });
+      }
+      if (!params.dictionarySuggestions.length) items.push({ label: 'Nessun suggerimento', enabled: false });
+      items.push(
+        { label: 'Aggiungi al dizionario', click: () => win.webContents.session.addWordToSpellCheckerDictionary(params.misspelledWord) },
+        { type: 'separator' },
+      );
+    }
+    const f = params.editFlags;
+    if (params.isEditable) items.push({ label: 'Taglia', role: 'cut', enabled: f.canCut });
+    if (params.isEditable || params.selectionText) items.push({ label: 'Copia', role: 'copy', enabled: f.canCopy });
+    if (params.isEditable) items.push({ label: 'Incolla', role: 'paste', enabled: f.canPaste }, { label: 'Seleziona tutto', role: 'selectAll' });
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+  });
+  win.loadURL('app://bundle/src/renderer/index.html');
+}
+
+app.whenReady().then(() => {
+  loadSettings();
+  protocol.handle('app', (req) => {
+    const url = new URL(req.url);
+    const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '');
+    const abs = path.resolve(APP_ROOT, rel);
+    if (!abs.startsWith(APP_ROOT + path.sep)) return new Response('Forbidden', { status: 403 });
+    return net.fetch(pathToFileURL(abs).toString());
+  });
+  registerIpc();
+  applySpellLangs();
+  buildMenu();
+  createWindow();
+});
+
+app.on('window-all-closed', () => {
+  tectonic.cancelCompile();
+  app.quit();
+});

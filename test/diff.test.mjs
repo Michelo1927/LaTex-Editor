@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert';
+import { diffLines } from '../src/renderer/diff.js';
+
+const summary = (d) => d.map((r) => (r.type === 'same' ? ' ' : r.type === 'add' ? '+' : '-') + r.text).join('|');
+
+test('identical and empty inputs', () => {
+  assert.deepStrictEqual(diffLines('', ''), []);
+  assert.strictEqual(summary(diffLines('a\nb\n', 'a\nb\n')), ' a| b');
+});
+
+test('add and delete everything', () => {
+  const add = diffLines('', 'x\ny');
+  assert.deepStrictEqual(add.map((r) => [r.type, r.aLine, r.bLine]), [['add', null, 1], ['add', null, 2]]);
+  const del = diffLines('x\ny', '');
+  assert.deepStrictEqual(del.map((r) => [r.type, r.aLine, r.bLine]), [['del', 1, null], ['del', 2, null]]);
+});
+
+test('modification in the middle with line numbers', () => {
+  const d = diffLines('a\nb\nc\nd', 'a\nB\nc\nd\ne');
+  assert.strictEqual(summary(d), ' a|-b|+B| c| d|+e');
+  assert.deepStrictEqual([d[1].aLine, d[1].bLine, d[2].aLine, d[2].bLine], [2, null, null, 2]);
+  assert.deepStrictEqual([d[3].aLine, d[3].bLine], [3, 3]);
+});
+
+test('insertion shifts line numbers', () => {
+  const d = diffLines('a\nb\nc', 'a\nx\ny\nb\nc');
+  assert.strictEqual(summary(d), ' a|+x|+y| b| c');
+  assert.deepStrictEqual([d[3].aLine, d[3].bLine], [2, 4]);
+});
+
+test('reconstructs both sides on random edits', () => {
+  let seed = 12345;
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  for (let t = 0; t < 50; t++) {
+    const a = Array.from({ length: rnd(40) }, () => 'l' + rnd(8));
+    const b = Array.from({ length: rnd(40) }, () => 'l' + rnd(8));
+    const d = diffLines(a.join('\n'), b.join('\n'));
+    assert.deepStrictEqual(d.filter((r) => r.type !== 'add').map((r) => r.text), a);
+    assert.deepStrictEqual(d.filter((r) => r.type !== 'del').map((r) => r.text), b);
+  }
+});
+
+test('CRLF treated as LF and performance on large input', () => {
+  assert.strictEqual(summary(diffLines('a\r\nb', 'a\nb')), ' a| b');
+  const a = Array.from({ length: 20000 }, (_, i) => 'line ' + i);
+  const b = a.slice();
+  b[100] = 'changed'; b.splice(5000, 3); b.splice(15000, 0, 'new1', 'new2');
+  const t0 = Date.now();
+  const d = diffLines(a.join('\n'), b.join('\n'));
+  assert.ok(Date.now() - t0 < 3000);
+  assert.strictEqual(d.filter((r) => r.type === 'add').length, 3);
+  assert.strictEqual(d.filter((r) => r.type === 'del').length, 4);
+});
