@@ -3,6 +3,8 @@
 Editor LaTeX desktop (Electron) in stile Overleaf: sorgente a sinistra, PDF a destra,
 compilazione con [Tectonic](https://tectonic-typesetting.github.io/).
 
+![Schermata principale di LaTeX Editor con un documento di esempio: file del progetto a sinistra, sorgente al centro e PDF compilato a destra](docs/screenshot.png)
+
 ## Avvio
 
 ```powershell
