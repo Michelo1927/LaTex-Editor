@@ -51,7 +51,8 @@ Altri comandi:
   tabelle (griglia righe × colonne).
 - **Struttura** del documento (scheda *Struttura*), **conteggio parole** (in basso a sinistra)
   e **cerca e sostituisci in tutto il progetto** (scheda *Cerca*, Ctrl+Maiusc+F).
-- **PDF**: testo selezionabile e copiabile, link cliccabili, pulsante **⬇ PDF** per scaricarlo.
+- **PDF**: testo selezionabile e copiabile (Ctrl+C o tasto destro, che offre anche *Mostra nel
+  LaTeX* e *Cerca nel progetto* per il testo selezionato), link cliccabili, pulsante **⬇ PDF** per scaricarlo.
 - **Layout**: solo editor, affiancati o solo PDF (Ctrl+Alt+1/2/3).
 - **Cronologia delle versioni** (🕘, Ctrl+H): versioni automatiche mentre lavori e dopo ogni
   compilazione riuscita, versioni con etichetta, confronto riga per riga, ripristino di un

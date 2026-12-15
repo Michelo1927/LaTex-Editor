@@ -94,3 +94,14 @@ test('ricerca attraverso item e righe diverse', () => {
   assert.equal(rects[1].width, 20);
   assert.ok(Math.abs(rects[0].y - (800 - 700 - 8.2)) < 1e-9);
 });
+
+test('nearestRect: dal margine sceglie la riga alla stessa altezza', async () => {
+  const { nearestRect } = await import('../src/renderer/pdfviewer-utils.js');
+  const line = (top, left = 100, right = 500) => ({ left, right, top, bottom: top + 14 });
+  const rects = [line(100), line(118), line(136, 120)];
+  assert.equal(nearestRect(rects, 40, 122), 1); // margine sinistro, seconda riga
+  assert.equal(nearestRect(rects, 300, 116), 0); // interlinea, più vicina alla prima riga
+  assert.equal(nearestRect(rects, 600, 145), 2); // margine destro, terza riga
+  assert.equal(nearestRect(rects, 300, 400), 2); // sotto il testo: l'ultima riga
+  assert.equal(nearestRect([], 0, 0), -1);
+});

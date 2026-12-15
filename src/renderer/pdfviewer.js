@@ -12,6 +12,7 @@ import {
   foldText,
   findMatches,
   rangeRects,
+  nearestRect,
   ZOOM_STEP,
 } from './pdfviewer-utils.js';
 
@@ -26,7 +27,9 @@ const STYLE = `
 .pdf-page { position: relative; flex: none; margin: 0 auto; background: #fff;
   box-shadow: 0 1px 4px rgba(0,0,0,.45); overflow: hidden; --scale-round-x: 1px; --scale-round-y: 1px; }
 .pdf-page canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; z-index: 0; }
+.pdf-pages { user-select: none; -webkit-user-select: none; }
 .pdf-page .textLayer { position: absolute; inset: 0; overflow: hidden; opacity: 1; line-height: 1;
+  user-select: text; -webkit-user-select: text;
   letter-spacing: normal; word-spacing: normal; text-align: initial; transform-origin: 0 0;
   forced-color-adjust: none; z-index: 1; color-scheme: only light;
   --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
@@ -34,6 +37,7 @@ const STYLE = `
 .pdf-page .textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre;
   cursor: text; transform-origin: 0 0; user-select: text; -webkit-user-select: text; }
 .pdf-page .textLayer > :not(.markedContent), .pdf-page .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1; /* sopra a .endOfContent, che durante il trascinamento copre tutto lo strato */
   --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height));
   --scale-x: 1; --rotate: 0deg;
   transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
@@ -45,6 +49,7 @@ const STYLE = `
 .pdf-page .textLayer.selecting .endOfContent { top: 0; }
 .pdf-linklayer { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .pdf-link { position: absolute; display: block; pointer-events: auto; cursor: pointer; border-radius: 2px; }
+.pdf-page .textLayer.selecting ~ .pdf-linklayer .pdf-link { pointer-events: none; }
 .pdf-link:hover { outline: 1px solid rgba(40,110,230,.75); background: rgba(40,110,230,.08); }
 .pdf-highlight { z-index: 3; position: absolute; pointer-events: none; box-sizing: border-box;
   border: 2px solid rgba(255,140,0,.95); background: rgba(255,214,0,.35); border-radius: 2px;
@@ -115,30 +120,79 @@ export class PdfViewer {
       this._applyScale(this._scale * factor, e.clientX - r.left, e.clientY - r.top);
     };
     this._onDbl = async (e) => {
-      const pageEl = e.target.closest ? e.target.closest('.pdf-page') : null;
-      if (!pageEl) return;
-      const idx = this._pages.findIndex((p) => p.div === pageEl);
-      if (idx < 0) return;
-      const rect = pageEl.getBoundingClientRect();
-      const { x, y } = clientToPdfPoint(e.clientX - rect.left, e.clientY - rect.top, this._scale);
-      let word = null;
-      try {
-        word = await this.wordAt(idx + 1, x, y);
-      } catch { /* testo non disponibile */ }
+      const pt = await this.targetAt(e.clientX, e.clientY);
+      if (!pt) return;
       for (const cb of this._dblCbs.slice()) {
         try {
-          cb({ page: idx + 1, x, y, word });
+          cb(pt);
         } catch (err) {
           console.error(err);
         }
       }
     };
+    // Come il visualizzatore di pdf.js: testo copiato senza legature (ﬁ → fi) né caratteri nulli.
+    this._onCopy = (e) => {
+      const text = this.selectedText();
+      if (!text || !e.clipboardData) return;
+      e.clipboardData.setData('text/plain', text);
+      e.preventDefault();
+    };
+    this._onMouseDown = (e) => this._startSelection(e);
     container.addEventListener('scroll', this._onScroll, { passive: true });
     container.addEventListener('wheel', this._onWheel, { passive: false });
+    this._pagesEl.addEventListener('mousedown', this._onMouseDown);
     this._pagesEl.addEventListener('dblclick', this._onDbl);
+    this._pagesEl.addEventListener('copy', this._onCopy);
   }
 
   // ---- public API ----
+
+  /** Pagina (1-based) e punto in coordinate PDF sotto un punto dello schermo, o null fuori dalle pagine. */
+  pointAt(clientX, clientY) {
+    for (let i = 0; i < this._pages.length; i++) {
+      const r = this._pages[i].div.getBoundingClientRect();
+      if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) continue;
+      return { page: i + 1, ...clientToPdfPoint(clientX - r.left, clientY - r.top, this._scale) };
+    }
+    return null;
+  }
+
+  /** Come pointAt, con in più la parola del PDF lì sotto (serve a SyncTeX per affinare la riga). */
+  async targetAt(clientX, clientY) {
+    const pt = this.pointAt(clientX, clientY);
+    if (!pt) return null;
+    let word = null;
+    try {
+      word = await this.wordAt(pt.page, pt.x, pt.y);
+    } catch { /* testo non disponibile */ }
+    return { ...pt, word };
+  }
+
+  _selectionRange() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const range = sel.getRangeAt(0);
+    return this._pagesEl.contains(range.commonAncestorContainer) ? range : null;
+  }
+
+  /** Testo selezionato nel PDF ('' se la selezione è vuota o fuori dal PDF). */
+  selectedText() {
+    if (!this._selectionRange()) return '';
+    return pdfjsLib.normalizeUnicode(window.getSelection().toString()).replace(/\0/g, '');
+  }
+
+  /** Punto d'inizio della selezione nel PDF, nella forma di targetAt; null senza selezione. */
+  async selectionTarget() {
+    const range = this._selectionRange();
+    if (!range) return null;
+    for (const r of range.getClientRects()) {
+      // Salta i riquadri vuoti e quelli di interi contenitori (strato di testo, pagina).
+      if (r.width < 1 || r.height < 1 || r.height > 200) continue;
+      const pt = await this.targetAt(r.left + Math.min(r.width / 2, 3), r.top + r.height / 2);
+      if (pt) return pt;
+    }
+    return null;
+  }
 
   /** Parola del PDF sotto il punto (coordinate PDF, origine in alto a sinistra). */
   async wordAt(pageNum, x, y) {
@@ -354,6 +408,8 @@ export class PdfViewer {
     this._container.removeEventListener('scroll', this._onScroll);
     this._container.removeEventListener('wheel', this._onWheel);
     this._pagesEl.removeEventListener('dblclick', this._onDbl);
+    this._pagesEl.removeEventListener('copy', this._onCopy);
+    this._pagesEl.removeEventListener('mousedown', this._onMouseDown);
     this._teardownPages();
     if (this._doc) {
       try { this._doc.destroy(); } catch { /* ignore */ }
@@ -368,6 +424,45 @@ export class PdfViewer {
   }
 
   // ---- internals ----
+
+  // Trascinamento che parte da uno spazio vuoto della pagina (margine, interlinea): Chrome
+  // ancorerebbe la selezione in fondo allo strato di testo, quindi la guidiamo noi dalla
+  // parola più vicina. Partendo da una parola resta la selezione nativa.
+  _startSelection(e) {
+    if (e.button !== 0) return;
+    const tl = e.target.closest ? e.target.closest('.textLayer') : null;
+    if (!tl) return;
+    tl.classList.add('selecting');
+    document.addEventListener('mouseup', () => tl.classList.remove('selecting'), { once: true });
+    if (e.target.tagName === 'SPAN') return;
+    const sel = window.getSelection();
+    const start = e.shiftKey && sel.rangeCount && this._selectionRange()
+      ? { node: sel.anchorNode, offset: sel.anchorOffset }
+      : caretNear(tl, e.clientX, e.clientY);
+    if (!start) return;
+    e.preventDefault();
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    const extendTo = (x, y) => {
+      const layer = document.elementFromPoint(x, y)?.closest?.('.pdf-page')?.querySelector('.textLayer') || tl;
+      const end = caretNear(layer, x, y);
+      if (end) sel.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
+    };
+    if (e.shiftKey) extendTo(e.clientX, e.clientY);
+    else sel.collapse(start.node, start.offset);
+    let raf = 0;
+    let last = null;
+    const move = (ev) => {
+      last = ev;
+      if (!raf) raf = requestAnimationFrame(() => { raf = 0; extendTo(last.clientX, last.clientY); });
+    };
+    const up = (ev) => {
+      document.removeEventListener('mousemove', move);
+      if (raf) cancelAnimationFrame(raf);
+      extendTo(ev.clientX, ev.clientY);
+    };
+    document.addEventListener('mousemove', move);
+    document.addEventListener('mouseup', up, { once: true });
+  }
 
   // Testo della pagina i (0-based), in cache per documento.
   async _pageText(i) {
@@ -599,10 +694,6 @@ export class PdfViewer {
       div.appendChild(tl);
       p.textDiv = tl;
       p.textLayerObj = obj;
-      tl.addEventListener('mousedown', () => {
-        tl.classList.add('selecting');
-        document.addEventListener('mouseup', () => tl.classList.remove('selecting'), { once: true });
-      });
       await obj.render();
       if (p.layerToken !== token) return;
       const eoc = document.createElement('div');
@@ -845,6 +936,29 @@ export class PdfViewer {
       }
     }
   }
+}
+
+// Posizione nel testo (nodo e offset) più vicina al punto, dentro uno strato di testo.
+function caretNear(textLayer, x, y) {
+  const nodes = [];
+  const rects = [];
+  for (const s of textLayer.querySelectorAll('span')) {
+    const node = s.firstChild;
+    if (!node || node.nodeType !== Node.TEXT_NODE || !node.length) continue;
+    const r = s.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    nodes.push(node);
+    rects.push(r);
+  }
+  const i = nearestRect(rects, x, y);
+  if (i < 0) return null;
+  const node = nodes[i];
+  const r = rects[i];
+  if (x <= r.left) return { node, offset: 0 };
+  if (x >= r.right) return { node, offset: node.length };
+  const cp = document.caretPositionFromPoint ? document.caretPositionFromPoint(x, r.top + r.height / 2) : null;
+  if (cp && cp.offsetNode === node) return { node, offset: cp.offset };
+  return { node, offset: Math.round((node.length * (x - r.left)) / r.width) };
 }
 
 // pdf.js 6 non espone più viewport.convertToViewportRectangle: applichiamo a mano la

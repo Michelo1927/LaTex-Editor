@@ -215,3 +215,23 @@ export function rangeRects(items, starts, pageHeight, from, to, measure = (s) =>
   }
   return rects;
 }
+
+/**
+ * Indice del rettangolo ({left, top, right, bottom}) più vicino al punto, -1 se non ce ne sono.
+ * La distanza verticale pesa di più: da un margine si sceglie la riga alla stessa altezza.
+ */
+export function nearestRect(rects, x, y) {
+  let best = -1;
+  let bestD = Infinity;
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+    const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+    const d = dy * 4 + dx;
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return best;
+}

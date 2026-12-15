@@ -335,6 +335,38 @@ function setupPdfFind() {
   };
 }
 
+// ----------------------------------------------------------------- menu del PDF (tasto destro)
+// Con del testo selezionato: copia, sorgente LaTeX della selezione, ricerca nel progetto.
+// Senza selezione: sorgente LaTeX del punto cliccato (come il doppio clic).
+function setupPdfContextMenu() {
+  $('pdf-container').addEventListener('contextmenu', async (e) => {
+    if (!state.hasPdf || !pdf) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const { clientX, clientY } = e;
+    const text = pdf.selectedText();
+    const items = [];
+    if (text.trim()) {
+      const target = await pdf.selectionTarget();
+      const oneLine = text.replace(/\s+/g, ' ').trim();
+      items.push({ label: 'Copia', run: () => navigator.clipboard.writeText(text).catch((err) => toast(errMsg(err), 'error')) });
+      if (target) items.push({ label: 'Mostra nel LaTeX', run: () => syncInverse(target) });
+      if (state.project && oneLine.length <= 200) {
+        items.push({ label: 'Cerca nel progetto', run: () => {
+          setSidebarHidden(false);
+          selectSide('search');
+          searchPanel.setQuery(oneLine);
+        } });
+      }
+    } else {
+      const target = await pdf.targetAt(clientX, clientY);
+      if (!target) return;
+      items.push({ label: 'Mostra nel LaTeX', run: () => syncInverse(target) });
+    }
+    showContextMenu(items, clientX, clientY);
+  });
+}
+
 // ================================================================= indice di completamento
 function rebuildIndex() {
   const all = [];
@@ -1347,7 +1379,7 @@ function showShortcuts() {
     [navigator.platform.startsWith('Mac') ? 'Ctrl+Cmd+F' : 'F11', 'Schermo intero'], ['Ctrl+,', 'Impostazioni'], ['Ctrl+Spazio', 'Suggerimenti di completamento'],
     ['Ctrl+B / Ctrl+I', 'Grassetto / corsivo'], ['Ctrl+/', 'Commenta/decommenta'], ['Ctrl+F', 'Trova e sostituisci (cerca nel PDF se il PDF è attivo)'],
     ['Ctrl+L', 'Mostra/nascondi log'], ['Ctrl+Maiusc+T', 'Tema chiaro/scuro'], ['Ctrl+rotellina sul PDF', 'Zoom'],
-    ['F2 sull\'albero', 'Rinomina file'],
+    ['Tasto destro sul PDF', 'Copia, mostra nel sorgente, cerca nel progetto'], ['F2 sull\'albero', 'Rinomina file'],
   ];
   modal({
     title: 'Scorciatoie da tastiera',
@@ -1439,6 +1471,7 @@ async function init() {
   });
 
   setupPdfFind();
+  setupPdfContextMenu();
   createPdfViewer();
   setupResizers();
 
