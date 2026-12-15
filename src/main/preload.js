@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('api', {
     write: (rel, text) => invoke('fs:write', rel, text),
     createFile: (rel, text) => invoke('fs:createFile', rel, text),
     createFolder: (rel) => invoke('fs:createFolder', rel),
+    saveImage: (relDir, name, ext, data) => invoke('fs:saveImage', relDir, name, ext, data),
     rename: (rel, newRel) => invoke('fs:rename', rel, newRel),
     remove: (rel) => invoke('fs:remove', rel),
     importDialog: (targetDir) => invoke('fs:importDialog', targetDir),

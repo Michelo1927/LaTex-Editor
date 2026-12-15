@@ -77,6 +77,37 @@ async function createFile(projectDir, rel, text = '') {
   await fsp.writeFile(abs, text, 'utf8');
 }
 
+// Nome di file adatto a LaTeX: niente spazi, accenti, punti (\includegraphics li confonde
+// con l'estensione) o altri caratteri speciali.
+function safeFileBase(name) {
+  return String(name || '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/\.(?:png|jpe?g|gif|webp|bmp|pdf)$/i, '')
+    .replace(/\s+/g, '-')
+    .replace(/[^A-Za-z0-9_-]/g, '')
+    .replace(/^-+/, '')
+    .slice(0, 80);
+}
+
+/**
+ * Salva un'immagine (png o jpg) in relDir con il nome dato, aggiungendo -2, -3… se il nome
+ * è già preso. Crea la cartella se serve. Restituisce il percorso relativo del file.
+ */
+async function saveImage(projectDir, relDir, name, ext, data) {
+  if (!['png', 'jpg'].includes(ext)) throw new Error('Formato immagine non supportato: ' + ext);
+  const dir = String(relDir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const base = safeFileBase(name) || 'immagine';
+  for (let i = 1; i < 1000; i++) {
+    const rel = (dir ? dir + '/' : '') + base + (i > 1 ? '-' + i : '') + '.' + ext;
+    const abs = resolveSafe(projectDir, rel);
+    if (fs.existsSync(abs)) continue;
+    await fsp.mkdir(path.dirname(abs), { recursive: true });
+    await fsp.writeFile(abs, Buffer.from(data), { flag: 'wx' });
+    return rel;
+  }
+  throw new Error('Troppi file con lo stesso nome');
+}
+
 async function createFolder(projectDir, rel) {
   const abs = resolveSafe(projectDir, rel);
   if (fs.existsSync(abs)) throw new Error(`Esiste già "${path.basename(rel)}"`);
@@ -153,4 +184,5 @@ async function readIndexSources(projectDir, tree) {
 module.exports = {
   toRel, resolveSafe, isTextFile, listTree, flattenFiles, readText, readBinary, writeText,
   createFile, createFolder, rename, remove, importPaths, detectMainFile, readIndexSources,
+  safeFileBase, saveImage,
 };

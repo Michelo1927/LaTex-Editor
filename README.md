@@ -29,6 +29,10 @@ Altri comandi:
 - **Progetti multi-file**: apri una cartella, crea, rinomina (F2), sposta (trascina) ed
   elimina file e cartelle (nel Cestino), importa immagini o `.bib` trascinandoli nella
   finestra, scegli il file principale (clic destro → *Imposta come file principale*).
+- **Incolla immagini**: Ctrl+V di uno screenshot o di un'immagine copiata salva un `.png` (o
+  `.jpg`) nella cartella delle immagini del progetto (`immagini/`, o una già esistente come
+  `images/` o `figures/`) e inserisce la figura; dentro una `figure` già aperta inserisce
+  solo `\includegraphics`.
 - **Template**: documento vuoto, articolo, relazione, presentazione beamer, lettera.
 - **Compilazione**: Ctrl+S o Ctrl+Invio; con *Auto* attivo compila da sola dopo una breve
   pausa nella scrittura. I file si salvano automaticamente.

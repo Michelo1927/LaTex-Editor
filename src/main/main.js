@@ -357,6 +357,7 @@ function registerIpc() {
   });
   handle('fs:createFile', (rel, text) => project.createFile(requireProject().dir, rel, text || ''));
   handle('fs:createFolder', (rel) => project.createFolder(requireProject().dir, rel));
+  handle('fs:saveImage', (relDir, name, ext, data) => project.saveImage(requireProject().dir, relDir, name, ext, data));
   handle('fs:rename', async (rel, newRel) => {
     const p = requireProject();
     await project.rename(p.dir, rel, newRel);

@@ -148,7 +148,8 @@ function wrapWith(cmd) {
 
 export function createEditor(parent, opts) {
   const {
-    onChange = () => {}, onCursor = () => {}, onDblClick = () => {}, getIndex = () => ({ labels: [], citeKeys: [], files: [] }),
+    onChange = () => {}, onCursor = () => {}, onDblClick = () => {}, onPasteImage = null,
+    getIndex = () => ({ labels: [], citeKeys: [], files: [] }),
     dark = false, fontSize = 14,
   } = opts;
   let options = {
@@ -231,6 +232,16 @@ export function createEditor(parent, opts) {
         const pos = v.posAtCoords({ x: e.clientX, y: e.clientY });
         if (pos != null) setTimeout(() => onDblClick(v.state.doc.lineAt(pos).number), 0);
         return false;
+      },
+      // Incolla di un'immagine (es. uno screenshot): se negli appunti c'è anche del testo vince il testo.
+      paste: (e) => {
+        const dt = e.clipboardData;
+        if (!onPasteImage || !currentPath || !dt || dt.types.includes('text/plain')) return false;
+        const file = [...dt.files].find((f) => f.type.startsWith('image/'));
+        if (!file) return false;
+        e.preventDefault();
+        onPasteImage(file);
+        return true;
       },
     }),
     EditorView.updateListener.of((u) => {

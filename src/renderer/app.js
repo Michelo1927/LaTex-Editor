@@ -3,7 +3,9 @@ import { createEditor } from './editor.js';
 import { FileTree } from './filetree.js';
 import { PdfViewer } from './pdfviewer.js';
 import { buildProjectIndex } from './completion.js';
-import { createFormatBar } from './formatbar.js';
+import { createFormatBar, figureSnippet } from './formatbar.js';
+import { snippet } from '@codemirror/autocomplete';
+import { imageFolder, defaultImageName, imageExt, pathFromMain, insideFigure, loadsGraphicx } from './pasteimage.js';
 import { SearchPanel } from './searchpanel.js';
 import { HistoryPanel } from './historypanel.js';
 import { OutlinePanel } from './outlinepanel.js';
@@ -531,6 +533,65 @@ async function refreshTree() {
   } catch (e) {
     console.error(e);
   }
+}
+
+// ----------------------------------------------------------------- incolla immagine
+// Ctrl+V di un'immagine nell'editor: la salva nella cartella delle immagini del progetto e
+// inserisce una figura (o solo \includegraphics se il cursore è già dentro una figura).
+async function pasteImage(file) {
+  if (!state.project) return;
+  const current = editor.currentPath;
+  if (!/\.tex$/i.test(current || '')) {
+    toast('Le immagini si possono incollare solo in un file .tex', 'info');
+    return;
+  }
+  const folder = imageFolder(state.tree);
+  const name = await modal({
+    title: 'Incolla immagine',
+    body: `L'immagine verrà salvata nella cartella "${folder}" del progetto. Nome del file:`,
+    input: { value: defaultImageName() },
+    buttons: [{ label: 'Annulla', value: null }, { label: 'Inserisci', value: true, primary: true }],
+  });
+  if (!name) return;
+  let rel;
+  try {
+    let ext = imageExt(file.type);
+    let blob = file;
+    if (!ext) { blob = await toPng(file); ext = 'png'; }
+    rel = await api.fs.saveImage(folder, name, ext, new Uint8Array(await blob.arrayBuffer()));
+  } catch (e) {
+    toast('Immagine non salvata: ' + errMsg(e), 'error');
+    return;
+  }
+  await refreshTree();
+  if (editor.currentPath !== current) await openFile(current);
+  const v = editor.view;
+  const path = pathFromMain(state.project.mainFile, rel);
+  const { from, to } = v.state.selection.main;
+  if (insideFigure(v.state.sliceDoc(0, from))) {
+    editor.insertText(`\\includegraphics[width=0.8\\textwidth]{${path}}`);
+  } else {
+    const lineStart = v.state.doc.lineAt(from).from === from;
+    snippet((lineStart ? '' : '\n') + figureSnippet({ path }) + '\n')(v, null, from, to);
+    v.focus();
+  }
+  const main = state.project.mainFile && (state.sources.get(state.project.mainFile) ?? editor.getText(state.project.mainFile));
+  if (main != null && !loadsGraphicx(main)) {
+    toast('Per vedere l\'immagine nel PDF aggiungi \\usepackage{graphicx} al preambolo.', 'info', 7000);
+  } else {
+    setStatus('Immagine salvata in ' + rel);
+  }
+}
+
+// Immagini in formati che LaTeX non legge (es. webp, bmp) → png.
+async function toPng(blob) {
+  const bmp = await createImageBitmap(blob);
+  const c = document.createElement('canvas');
+  c.width = bmp.width;
+  c.height = bmp.height;
+  c.getContext('2d').drawImage(bmp, 0, 0);
+  bmp.close();
+  return new Promise((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error('conversione in PNG non riuscita'))), 'image/png'));
 }
 
 // ================================================================= file
@@ -1449,6 +1510,7 @@ async function init() {
   editor = createEditor($('editor'), {
     onChange: onDocChange,
     onDblClick: (line) => syncForward(line, { quiet: true }),
+    onPasteImage: pasteImage,
     onCursor: ({ line, col }) => {
       $('status-cursor').textContent = `Riga ${line}, col ${col}`;
       if (outlinePanel && !$('side-outline').hidden && editor.currentPath) outlinePanel.setActive(editor.currentPath, line);
