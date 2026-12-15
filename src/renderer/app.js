@@ -20,7 +20,7 @@ const state = {
   project: null, // { dir, name, mainFile }
   tree: [],
   sources: new Map(), // path -> contenuto (.tex/.bib) per l'indice di completamento
-  index: { labels: [], citeKeys: [], files: [] },
+  index: { labels: [], citeKeys: [], files: [], macros: {} },
   dirty: new Set(),
   compiling: false,
   pendingCompile: false,

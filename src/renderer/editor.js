@@ -3,7 +3,7 @@ import { EditorState, EditorSelection, Compartment, StateEffect, StateField, Pre
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
   drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars,
-  Decoration, ViewPlugin,
+  Decoration, ViewPlugin, hoverTooltip,
 } from '@codemirror/view';
 import { vim } from '@replit/codemirror-vim';
 import { emacs } from '@replit/codemirror-emacs';
@@ -17,7 +17,9 @@ import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap } 
 import { searchKeymap, highlightSelectionMatches, openSearchPanel } from '@codemirror/search';
 import { lintGutter, setDiagnostics, lintKeymap } from '@codemirror/lint';
 import { oneDark } from '@codemirror/theme-one-dark';
+import katex from 'katex';
 import { latexCompletionSource } from './completion.js';
+import { findMathAt } from './mathpreview.js';
 
 const lightTheme = EditorView.theme({
   '&': { backgroundColor: '#ffffff', color: '#1f2328' },
@@ -46,7 +48,41 @@ const baseTheme = EditorView.theme({
   '.cm-line': { padding: '0 12px 0 6px' },
   '.cm-tooltip-autocomplete ul li': { fontFamily: 'var(--font-mono)' },
   '.cm-completionDetail': { fontStyle: 'normal', opacity: 0.6, marginLeft: '1em' },
+  '.cm-tooltip-hover:has(.cm-math-preview)': { borderRadius: '6px', boxShadow: '0 4px 14px rgba(0,0,0,.18)' },
+  '.cm-math-preview': { padding: '8px 12px', fontSize: '1.15em', maxWidth: '640px', maxHeight: '360px', overflow: 'auto' },
+  '.cm-math-preview .katex-display': { margin: '0' },
+  '.cm-math-preview.error': { fontSize: '12px', fontFamily: 'var(--font-ui)', opacity: 0.75, maxWidth: '420px' },
 });
+
+// Anteprima della formula sotto il mouse (KaTeX), con le macro definite nel progetto.
+function mathPreview(isTex, getMacros) {
+  return hoverTooltip((view, pos) => {
+    if (!isTex()) return null;
+    const seg = findMathAt(view.state.doc.toString(), pos);
+    if (!seg || !seg.tex) return null;
+    return {
+      pos: seg.from,
+      end: seg.to,
+      above: true,
+      create() {
+        const dom = document.createElement('div');
+        dom.className = 'cm-math-preview';
+        try {
+          katex.render(seg.tex, dom, {
+            displayMode: seg.display, throwOnError: true, strict: 'ignore', trust: false,
+            macros: { ...(getMacros() || {}) },
+          });
+        } catch (e) {
+          dom.classList.add('error');
+          dom.textContent = 'Anteprima non disponibile: ' + String(e && e.message ? e.message : e).replace(/^KaTeX parse error: /, '');
+        }
+        const wrap = document.createElement('div');
+        wrap.appendChild(dom);
+        return { dom: wrap, offset: { x: 0, y: 4 } };
+      },
+    };
+  }, { hoverTime: 300 });
+}
 
 // Evidenziazione temporanea di una riga (dopo SyncTeX inverso o clic su un errore).
 const flashEffect = StateEffect.define();
@@ -162,6 +198,7 @@ export function createEditor(parent, opts) {
     bracketMatching(),
     closeBrackets(),
     autocompletion({ override: [latexCompletionSource(getIndex)], activateOnTyping: true, maxRenderedOptions: 80 }),
+    mathPreview(() => /\.tex$/i.test(currentPath || ''), () => getIndex().macros),
     rectangularSelection(),
     crosshairCursor(),
     highlightActiveLine(),

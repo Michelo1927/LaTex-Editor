@@ -1,6 +1,7 @@
 // CodeMirror 6 completion source for LaTeX.
 import { snippetCompletion } from '@codemirror/autocomplete';
 import { commands, environments } from './latex-data.js';
+import { extractMacros } from './mathpreview.js';
 
 const REF_COMMANDS = new Set([
   'ref', 'eqref', 'autoref', 'cref', 'Cref', 'pageref', 'nameref', 'vref', 'Vref',
@@ -40,6 +41,7 @@ export function buildProjectIndex(files) {
   const labels = new Set();
   const citeKeys = new Set();
   const paths = [];
+  const macros = {};
   for (const f of files || []) {
     if (!f || typeof f.path !== 'string') continue;
     const path = f.path.replace(/\\/g, '/');
@@ -47,6 +49,7 @@ export function buildProjectIndex(files) {
     const content = typeof f.content === 'string' ? f.content : '';
     if (/\.tex$/i.test(path)) {
       for (const m of stripComments(content).matchAll(/\\label\s*\{([^{}]+)\}/g)) labels.add(m[1].trim());
+      extractMacros(content, macros);
     } else if (/\.bib$/i.test(path)) {
       for (const m of content.matchAll(/@\s*([a-zA-Z]+)\s*[{(]\s*([^,\s{}]+)\s*,/g)) {
         if (/^(comment|string|preamble)$/i.test(m[1])) continue;
@@ -54,7 +57,7 @@ export function buildProjectIndex(files) {
       }
     }
   }
-  return { labels: [...labels], citeKeys: [...citeKeys], files: paths };
+  return { labels: [...labels], citeKeys: [...citeKeys], files: paths, macros };
 }
 
 // ---- helpers

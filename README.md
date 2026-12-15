@@ -40,6 +40,9 @@ Altri comandi:
 - **Autocompletamento**: comandi, ambienti (`\begin{` crea anche `\end{…}`), `\ref`
   dalle `\label` del progetto, `\cite` dalle chiavi dei `.bib`, `\input` e
   `\includegraphics` dai file del progetto. Ctrl+Spazio apre i suggerimenti.
+- **Anteprima delle formule**: passando col mouse su `$…$`, `\[…\]`, `equation`, `align` e
+  simili compare la formula impaginata (KaTeX), anche con le macro del progetto
+  (`\newcommand`, `\DeclareMathOperator`). Senza compilare.
 - **Compilazione incrementale**: tra una compilazione e l'altra vengono conservati i file
   ausiliari (riferimenti, bibliografia, indice), così di solito basta una sola passata di
   LaTeX invece di tre. Se qualcosa sembra strano: *Compila → Ricompila da zero*.
