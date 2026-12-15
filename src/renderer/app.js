@@ -1433,7 +1433,9 @@ async function openSettings() {
     <h4>Aggiornamenti</h4>
     <label for="set-update">Aggiornamenti automatici</label>
     <label class="toggle"><input id="set-update" type="checkbox" ${s.autoUpdate !== false ? 'checked' : ''}/> <span>Controlla se c'è una nuova versione (all'avvio e ogni 6 ore)</span></label>
-    <div class="hint">Puoi controllare in qualsiasi momento da <em>Aiuto → Controlla aggiornamenti…</em></div>
+    <label>Versione installata</label>
+    <div class="row-inline"><span id="set-version" class="set-version">…</span><button id="set-check-updates" class="tb-btn">Controlla ora</button></div>
+    <div class="hint">Anche da <em>Progetto ▾ → Controlla aggiornamenti…</em> o dal menu <em>Aiuto</em> (premi <kbd>Alt</kbd> per vederlo).</div>
     <h4>Zotero</h4>
     <label for="set-zotero">Indirizzo di Zotero</label>
     <input id="set-zotero" type="text" value="${escapeHtml(s.zoteroUrl || 'http://127.0.0.1:23119')}" />
@@ -1443,6 +1445,8 @@ async function openSettings() {
     title: 'Impostazioni', html: true, body: html, wide: true,
     buttons: [{ label: 'Annulla', value: false }, { label: 'Salva', value: true, primary: true }],
   });
+  api.app.version().then((v) => { $('set-version').textContent = 'LaTeX Editor ' + v; });
+  $('set-check-updates').onclick = () => api.app.checkUpdates();
   $('set-tectonic-browse').onclick = async () => {
     const exe = await api.tectonic.chooseExe();
     if (exe) $('set-tectonic').value = exe;
@@ -1496,6 +1500,7 @@ function showShortcuts() {
     ['Ctrl+B / Ctrl+I', 'Grassetto / corsivo'], ['Ctrl+/', 'Commenta/decommenta'], ['Ctrl+F', 'Trova e sostituisci (cerca nel PDF se il PDF è attivo)'],
     ['Ctrl+L', 'Mostra/nascondi log'], ['Ctrl+Maiusc+T', 'Tema chiaro/scuro'], ['Ctrl+rotellina sul PDF', 'Zoom'],
     ['Tasto destro sul PDF', 'Copia, mostra nel sorgente, cerca nel progetto'], ['F2 sull\'albero', 'Rinomina file'],
+    ...(navigator.platform.startsWith('Mac') ? [] : [['Alt', 'Mostra la barra dei menu in alto (File, Modifica, … Aiuto)']]),
     ['Ctrl+Tab / Ctrl+Maiusc+Tab', 'Scheda successiva / precedente'], ['Ctrl+W', 'Chiudi la scheda'],
   ];
   modal({
@@ -1525,6 +1530,7 @@ const actions = {
   'export-pdf': exportPdf,
   find: () => (pdfIsActive() ? openPdfFind() : editor.openSearch()),
   shortcuts: showShortcuts,
+  'check-updates': () => api.app.checkUpdates(),
   'export-zip': exportZip,
   'import-zip': importZip,
   settings: openSettings,
@@ -1668,6 +1674,8 @@ async function init() {
   // menu progetto
   const pm = $('project-menu');
   $('btn-project-menu').onclick = (e) => { e.stopPropagation(); pm.hidden = !pm.hidden; };
+  // Su macOS il menu è nella barra in alto dello schermo: il suggerimento su Alt non serve.
+  if (navigator.platform.startsWith('Mac')) $('menu-alt-hint').hidden = true;
   pm.onclick = (e) => {
     const a = e.target.closest('button')?.dataset.action;
     pm.hidden = true;

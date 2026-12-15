@@ -91,5 +91,9 @@ contextBridge.exposeInMainWorld('api', {
     onFullScreen: on('window:fullscreen'),
   },
   openExternal: (url) => invoke('shell:openExternal', url),
+  app: {
+    version: () => invoke('app:version'),
+    checkUpdates: () => invoke('app:checkUpdates'),
+  },
   onMenu: on('menu'),
 });

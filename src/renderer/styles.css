@@ -117,6 +117,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .dropdown button:hover { background: var(--hover); }
 .dropdown button.danger { color: var(--error); }
 .dropdown-sep { height: 1px; margin: 4px 2px; background: var(--border); }
+.dropdown-hint { margin: 4px 2px 0; padding: 7px 10px 5px; border-top: 1px solid var(--border); font-size: 11px; line-height: 1.4; color: var(--text-dim); max-width: 240px; }
+kbd { display: inline-block; padding: 0 5px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--panel-2); font: 600 11px/1.5 var(--font-ui); color: var(--text); }
 .dropdown.context { position: fixed; }
 
 /* ------------------------------------------------------------ layout */
@@ -418,6 +420,7 @@ body.resizing iframe, body.resizing #pdf-container, body.resizing-h #editor { po
 .settings-form input:focus, .settings-form select:focus { border-color: var(--accent); }
 .settings-form .row-inline { display: flex; gap: 6px; }
 .settings-form .hint { grid-column: 2; font-size: 11px; color: var(--text-dim); margin-top: -6px; }
+.settings-form .set-version { align-self: center; font-weight: 600; }
 .settings-form h4 { grid-column: 1 / -1; margin: 8px 0 0; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-dim); }
 .modal.wide { width: min(620px, 92vw); }
 .wc-table { width: 100%; border-collapse: collapse; color: var(--text); }

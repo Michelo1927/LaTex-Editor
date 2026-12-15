@@ -73,10 +73,13 @@ Altri comandi:
 - **Progetti**: esporta/importa ZIP; dalla schermata iniziale (⋯) rinomina, duplica, rimuovi
   dall'elenco o sposta nel Cestino.
 - **Aggiornamenti automatici**: l'app controlla le Release di GitHub all'avvio e ogni 6 ore
-  (disattivabile nelle Impostazioni; a mano da *Aiuto → Controlla aggiornamenti…*). Con
+  (disattivabile nelle Impostazioni; a mano da *Progetto ▾ → Controlla aggiornamenti…*, dalle
+  Impostazioni o dal menu *Aiuto*). Con
   l'installer Windows e l'AppImage scarica la nuova versione in background e chiede di
   riavviare (altrimenti la installa alla chiusura); su macOS e con il pacchetto `.deb`
   avvisa e apre la pagina di download.
+- **Barra dei menu** (File, Modifica, … Aiuto): su Windows e Linux è nascosta, premi **Alt** per
+  mostrarla.
 - **Impostazioni** (⚙, Ctrl+,): carattere, dimensione, interlinea, tasti Vim/Emacs, controllo
   ortografico, compilazione automatica, percorso di Tectonic, indirizzo di Zotero.
 

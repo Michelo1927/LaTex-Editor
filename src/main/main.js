@@ -689,6 +689,8 @@ function registerIpc() {
     if (partial.spellLangs) applySpellLangs();
     saveSettings();
   });
+  handle('app:version', () => app.getVersion());
+  handle('app:checkUpdates', () => { updater.check({ manual: true }); });
   handle('shell:openExternal', (url) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
   });
