@@ -72,6 +72,11 @@ Altri comandi:
   barra, per scegliere le citazioni e aggiungere le voci al `.bib`.
 - **Progetti**: esporta/importa ZIP; dalla schermata iniziale (⋯) rinomina, duplica, rimuovi
   dall'elenco o sposta nel Cestino.
+- **Aggiornamenti automatici**: l'app controlla le Release di GitHub all'avvio e ogni 6 ore
+  (disattivabile nelle Impostazioni; a mano da *Aiuto → Controlla aggiornamenti…*). Con
+  l'installer Windows e l'AppImage scarica la nuova versione in background e chiede di
+  riavviare (altrimenti la installa alla chiusura); su macOS e con il pacchetto `.deb`
+  avvisa e apre la pagina di download.
 - **Impostazioni** (⚙, Ctrl+,): carattere, dimensione, interlinea, tasti Vim/Emacs, controllo
   ortografico, compilazione automatica, percorso di Tectonic, indirizzo di Zotero.
 
@@ -84,4 +89,6 @@ per salvarlo dove vuoi.
 - `src/renderer/` — interfaccia (editor CodeMirror, anteprima PDF, pannelli); viene impacchettata in `dist/` da `build.mjs`.
 - `test/` — test (`npm test`).
 - `build/` — icona dell'app usata da electron-builder.
-- `.github/workflows/build.yml` — build automatica per Windows, macOS e Linux; con un tag `v*` pubblica la Release.
+- `.github/workflows/build.yml` — build automatica per Windows, macOS e Linux; con un tag `v*` pubblica la Release,
+  con i file `latest*.yml` e `.blockmap` che servono agli aggiornamenti automatici (le Release precedenti
+  alla 0.3 non li hanno: chi ha una versione più vecchia installa a mano la prima volta).

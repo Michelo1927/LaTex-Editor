@@ -1430,6 +1430,10 @@ async function openSettings() {
     <input id="set-delay" type="number" min="500" max="10000" step="100" value="${s.autoCompileDelay || 1500}" />
     <label for="set-tectonic">Percorso di Tectonic</label>
     <div class="row-inline"><input id="set-tectonic" type="text" placeholder="Automatico" value="${escapeHtml(s.tectonicPath || '')}" /><button id="set-tectonic-browse" class="tb-btn">Sfoglia…</button></div>
+    <h4>Aggiornamenti</h4>
+    <label for="set-update">Aggiornamenti automatici</label>
+    <label class="toggle"><input id="set-update" type="checkbox" ${s.autoUpdate !== false ? 'checked' : ''}/> <span>Controlla se c'è una nuova versione (all'avvio e ogni 6 ore)</span></label>
+    <div class="hint">Puoi controllare in qualsiasi momento da <em>Aiuto → Controlla aggiornamenti…</em></div>
     <h4>Zotero</h4>
     <label for="set-zotero">Indirizzo di Zotero</label>
     <input id="set-zotero" type="text" value="${escapeHtml(s.zoteroUrl || 'http://127.0.0.1:23119')}" />
@@ -1456,6 +1460,7 @@ async function openSettings() {
     autoCompileDelay: Math.round(num('set-delay', 1500)),
     tectonicPath: $('set-tectonic').value.trim(),
     zoteroUrl: $('set-zotero').value.trim() || 'http://127.0.0.1:23119',
+    autoUpdate: $('set-update').checked,
   };
   Object.assign(state.settings, next);
   await api.settings.set(next);
@@ -1700,6 +1705,7 @@ async function init() {
   });
   addEventListener('focus', checkExternalChanges);
   addEventListener('beforeunload', () => { saveAll(); });
+  window.__saveAll = saveAll; // usato prima di riavviare per installare un aggiornamento
 
   if (state.settings.lastProject) await openProjectDir(state.settings.lastProject);
   else await showWelcome();

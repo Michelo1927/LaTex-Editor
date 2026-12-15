@@ -19,6 +19,13 @@
       "output": "release",
       "buildResources": "build"
     },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Michelo1927",
+        "repo": "LaTex-Editor"
+      }
+    ],
     "files": [
       "src/main/**",
       "src/renderer/index.html",
@@ -109,5 +116,8 @@
     "katex": "^0.19.1",
     "pdfjs-dist": "^6.5.438"
   },
-  "author": "LaTeX Editor"
+  "author": "LaTeX Editor",
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  }
 }

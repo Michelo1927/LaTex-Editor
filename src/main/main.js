@@ -14,6 +14,7 @@ const archive = require('./archive');
 const search = require('./search');
 const { createHistory } = require('./history');
 const zotero = require('./zotero');
+const { createUpdater } = require('./updater');
 
 const APP_ROOT = path.resolve(__dirname, '..', '..');
 
@@ -36,6 +37,7 @@ const DEFAULT_SETTINGS = {
   sidebarTab: 'files',
   zoteroUrl: 'http://127.0.0.1:23119',
   tectonicPath: '',
+  autoUpdate: true, // controlla gli aggiornamenti all'avvio e ogni 6 ore
   pdfDark: false,
   layout: { sidebar: 240, pdf: 0.45, log: 220 },
   recent: [],
@@ -43,6 +45,15 @@ const DEFAULT_SETTINGS = {
   projects: {}, // dir -> { mainFile, lastFile }
   windowBounds: null,
 };
+
+// Prima di installare un aggiornamento (riavvio) il renderer salva i file modificati.
+const updater = createUpdater({
+  getWindow: () => win,
+  isEnabled: () => settings.autoUpdate !== false,
+  beforeInstall: () => (win && !win.isDestroyed()
+    ? win.webContents.executeJavaScript('window.__saveAll ? window.__saveAll() : null')
+    : Promise.resolve()),
+});
 
 let settingsPath;
 let settings = { ...DEFAULT_SETTINGS };
@@ -251,6 +262,7 @@ function buildMenu() {
       label: 'Aiuto',
       submenu: [
         { label: 'Scorciatoie da tastiera', click: m('shortcuts') },
+        { label: 'Controlla aggiornamenti…', click: () => updater.check({ manual: true }) },
         { label: 'Sito di Tectonic', click: () => shell.openExternal('https://tectonic-typesetting.github.io/') },
         {
           label: 'Informazioni',
@@ -765,6 +777,7 @@ app.whenReady().then(() => {
   applySpellLangs();
   buildMenu();
   createWindow();
+  updater.start();
 });
 
 app.on('window-all-closed', () => {
