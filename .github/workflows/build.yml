@@ -11,14 +11,12 @@ jobs:
   build:
     strategy:
       fail-fast: false
+      # macOS solo per i tag di versione (e per le build lanciate a mano): se il
+      # push su main e quello del tag chiedono un runner macOS insieme, uno dei
+      # due può restare in coda finché GitHub non lo annulla (succede dopo 15
+      # minuti), e senza tutte le build la Release non viene pubblicata.
       matrix:
-        include:
-          - os: windows-latest
-            name: windows
-          - os: macos-latest
-            name: macos
-          - os: ubuntu-latest
-            name: linux
+        include: ${{ fromJSON((startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && '[{"os":"windows-latest","name":"windows"},{"os":"macos-latest","name":"macos"},{"os":"ubuntu-latest","name":"linux"}]' || '[{"os":"windows-latest","name":"windows"},{"os":"ubuntu-latest","name":"linux"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
