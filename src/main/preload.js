@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('api', {
     close: () => invoke('project:close'),
     setMainFile: (rel) => invoke('project:setMainFile', rel),
     setLastFile: (rel) => invoke('project:setLastFile', rel),
+    setOpenTabs: (list) => invoke('project:setOpenTabs', list),
   },
   fs: {
     tree: () => invoke('fs:tree'),

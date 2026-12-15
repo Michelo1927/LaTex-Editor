@@ -333,10 +333,15 @@ export function createEditor(parent, opts) {
       diagnostics.clear();
       api.closeView();
     },
+    /** Dimentica un file, o tutti quelli di una cartella. */
     dropDoc(path) {
-      states.delete(path);
-      diagnostics.delete(path);
-      if (path === currentPath) api.closeView();
+      const under = (p) => p === path || p.startsWith(path + '/');
+      for (const p of [...states.keys()]) if (under(p)) states.delete(p);
+      for (const p of [...diagnostics.keys()]) if (under(p)) diagnostics.delete(p);
+      if (currentPath && under(currentPath)) {
+        currentPath = null;
+        api.closeView();
+      }
     },
     renameDoc(oldPath, newPath) {
       const move = (p) => {

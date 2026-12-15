@@ -5,6 +5,7 @@ import { PdfViewer } from './pdfviewer.js';
 import { buildProjectIndex } from './completion.js';
 import { createFormatBar, figureSnippet } from './formatbar.js';
 import { snippet } from '@codemirror/autocomplete';
+import { FileTabs } from './tabs.js';
 import { imageFolder, defaultImageName, imageExt, pathFromMain, insideFigure, loadsGraphicx } from './pasteimage.js';
 import { SearchPanel } from './searchpanel.js';
 import { HistoryPanel } from './historypanel.js';
@@ -418,6 +419,7 @@ async function openProjectData(p) {
   $('project-name').title = p.dir;
   updateMainInfo();
   $('welcome').hidden = true;
+  tabs.reset((p.openTabs || []).filter(fileExists));
   const first = p.lastFile && fileExists(p.lastFile) ? p.lastFile : p.mainFile;
   if (first) await openFile(first);
   else $('current-file').textContent = 'Nessun file .tex nel progetto';
@@ -515,6 +517,7 @@ async function closeProject() {
   $('status-compile').textContent = '';
   $('status-cursor').textContent = '';
   $('project-name').textContent = '';
+  tabs.reset([]);
   $('current-file').textContent = 'Nessun file aperto';
   showWelcome();
 }
@@ -529,6 +532,7 @@ async function refreshTree() {
   try {
     state.tree = await api.fs.tree();
     tree.setTree(state.tree);
+    tabs.retain(fileExists);
     scheduleIndex();
   } catch (e) {
     console.error(e);
@@ -594,9 +598,52 @@ async function toPng(blob) {
   return new Promise((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error('conversione in PNG non riuscita'))), 'image/png'));
 }
 
+// ----------------------------------------------------------------- schede dei file aperti
+let tabs;
+
+async function closeFileTab(path) {
+  await saveAll();
+  const next = tabs.close(path);
+  if (next === undefined) return; // non era la scheda attiva
+  if (next) await openFile(next);
+  else showNoFile();
+}
+
+function showNoFile() {
+  editor.closeView();
+  $('image-preview').hidden = true;
+  $('editor').hidden = false;
+  $('current-file').textContent = 'Nessun file aperto';
+  tree.setSelected(null);
+}
+
+function setupFileTabs() {
+  tabs = new FileTabs($('file-tabs'), {
+    onSelect: (p) => openFile(p),
+    onClose: closeFileTab,
+    onChange: (list) => { if (state.project) api.project.setOpenTabs(list); },
+    emptyEl: $('current-file'),
+  });
+  // Ctrl+Tab / Ctrl+Maiusc+Tab: scheda successiva/precedente; Ctrl+W: chiude la scheda.
+  document.addEventListener('keydown', (e) => {
+    if (!state.project || !e.ctrlKey || e.altKey || e.metaKey || !$('modal-backdrop').hidden) return;
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      e.stopPropagation();
+      const p = tabs.neighbor(e.shiftKey ? -1 : 1);
+      if (p && p !== tabs.active) openFile(p);
+    } else if (!e.shiftKey && e.key.toLowerCase() === 'w') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (tabs.active) closeFileTab(tabs.active);
+    }
+  }, true);
+}
+
 // ================================================================= file
 async function openFile(path) {
   if (!state.project) return;
+  tabs.open(path);
   tree.setSelected(path);
   $('current-file').textContent = path;
   api.project.setLastFile(path);
@@ -772,6 +819,7 @@ async function renamePath(oldRel, newRel) {
     return;
   }
   editor.renameDoc(oldRel, newRel);
+  tabs.rename(oldRel, newRel);
   for (const k of [...state.sources.keys()]) {
     if (k === oldRel || k.startsWith(oldRel + '/')) {
       state.sources.set(newRel + k.slice(oldRel.length), state.sources.get(k));
@@ -805,13 +853,15 @@ async function removePath(node) {
     toast(errMsg(e), 'error');
     return;
   }
-  const wasCurrent = editor.currentPath && (editor.currentPath === node.path || editor.currentPath.startsWith(node.path + '/'));
-  for (const k of [...state.sources.keys()]) if (k === node.path || k.startsWith(node.path + '/')) state.sources.delete(k);
+  const under = (p) => p === node.path || p.startsWith(node.path + '/');
+  const next = tabs.remove(node.path);
+  for (const k of [...state.sources.keys()]) if (under(k)) state.sources.delete(k);
   editor.dropDoc(node.path);
   await refreshTree();
-  if (wasCurrent) {
-    if (state.project.mainFile && fileExists(state.project.mainFile)) await openFile(state.project.mainFile);
-    else $('current-file').textContent = 'Nessun file aperto';
+  if (next !== undefined) {
+    if (next) await openFile(next);
+    else if (state.project.mainFile && fileExists(state.project.mainFile)) await openFile(state.project.mainFile);
+    else showNoFile();
   }
 }
 
@@ -1441,6 +1491,7 @@ function showShortcuts() {
     ['Ctrl+B / Ctrl+I', 'Grassetto / corsivo'], ['Ctrl+/', 'Commenta/decommenta'], ['Ctrl+F', 'Trova e sostituisci (cerca nel PDF se il PDF è attivo)'],
     ['Ctrl+L', 'Mostra/nascondi log'], ['Ctrl+Maiusc+T', 'Tema chiaro/scuro'], ['Ctrl+rotellina sul PDF', 'Zoom'],
     ['Tasto destro sul PDF', 'Copia, mostra nel sorgente, cerca nel progetto'], ['F2 sull\'albero', 'Rinomina file'],
+    ['Ctrl+Tab / Ctrl+Maiusc+Tab', 'Scheda successiva / precedente'], ['Ctrl+W', 'Chiudi la scheda'],
   ];
   modal({
     title: 'Scorciatoie da tastiera',
@@ -1534,6 +1585,7 @@ async function init() {
 
   setupPdfFind();
   setupPdfContextMenu();
+  setupFileTabs();
   createPdfViewer();
   setupResizers();
 

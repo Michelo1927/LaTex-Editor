@@ -162,7 +162,7 @@ async function openProject(dir) {
   snapshotNow();
   if (win) win.setTitle(`${current.name} — LaTeX Editor`);
   const sources = await project.readIndexSources(dir, tree);
-  return { ...current, tree, lastFile: saved.lastFile || null, sources };
+  return { ...current, tree, lastFile: saved.lastFile || null, openTabs: saved.openTabs || [], sources };
 }
 
 // ---------------------------------------------------------------- menu
@@ -344,6 +344,11 @@ function registerIpc() {
   handle('project:setLastFile', (rel) => {
     if (!current) return;
     settings.projects[current.dir] = { ...(settings.projects[current.dir] || {}), lastFile: rel };
+    saveSettings();
+  });
+  handle('project:setOpenTabs', (list) => {
+    if (!current || !Array.isArray(list)) return;
+    settings.projects[current.dir] = { ...(settings.projects[current.dir] || {}), openTabs: list.filter((p) => typeof p === 'string').slice(0, 50) };
     saveSettings();
   });
 

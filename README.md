@@ -29,6 +29,10 @@ Altri comandi:
 - **Progetti multi-file**: apri una cartella, crea, rinomina (F2), sposta (trascina) ed
   elimina file e cartelle (nel Cestino), importa immagini o `.bib` trascinandoli nella
   finestra, scegli il file principale (clic destro → *Imposta come file principale*).
+- **Schede dei file aperti** sopra l'editor: clic per passare da un file all'altro,
+  Ctrl+Tab / Ctrl+Maiusc+Tab per scorrerle, × o clic centrale o Ctrl+W per chiuderle,
+  trascinamento per riordinarle. Seguono rinomine ed eliminazioni e vengono ricordate per
+  ogni progetto.
 - **Incolla immagini**: Ctrl+V di uno screenshot o di un'immagine copiata salva un `.png` (o
   `.jpg`) nella cartella delle immagini del progetto (`immagini/`, o una già esistente come
   `images/` o `figures/`) e inserisce la figura; dentro una `figure` già aperta inserisce

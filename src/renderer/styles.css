@@ -147,6 +147,32 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .icon-btn.active { background: var(--accent-soft); color: var(--accent); }
 .current-file { font-weight: 600; color: var(--text); font-family: var(--font-mono); font-size: 12px; }
 
+/* schede dei file aperti (nell'intestazione dell'editor) */
+#editor-pane > .pane-header { padding-left: 0; }
+#editor-pane > .pane-header > .current-file { padding-left: 12px; }
+.file-tabs { display: flex; align-self: stretch; min-width: 0; flex: 0 1 auto; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.file-tabs::-webkit-scrollbar { display: none; }
+.file-tab {
+  display: flex; align-items: center; gap: 6px; flex-shrink: 0; max-width: 220px;
+  padding: 0 4px 0 12px; border-right: 1px solid var(--border); cursor: pointer;
+  font-family: var(--font-mono); font-size: 12px; font-weight: 500; color: var(--text-dim);
+  position: relative; user-select: none;
+}
+.file-tab:hover { background: var(--hover); color: var(--text); }
+.file-tab.active { background: var(--panel); color: var(--text); font-weight: 600; }
+.file-tab.active::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--accent); }
+.file-tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-tab-dir { font-family: var(--font-ui); font-weight: 400; font-size: 11px; opacity: .7; white-space: nowrap; }
+.file-tab-close {
+  display: inline-grid; place-items: center; width: 18px; height: 18px; padding: 0;
+  border: 0; border-radius: 3px; background: transparent; color: inherit; font-size: 14px; line-height: 1;
+  visibility: hidden;
+}
+.file-tab.active .file-tab-close, .file-tab:hover .file-tab-close { visibility: visible; }
+.file-tab-close:hover { background: var(--border); }
+.file-tab.drop-before { box-shadow: inset 2px 0 0 var(--accent); }
+.file-tab.drop-after { box-shadow: inset -2px 0 0 var(--accent); }
+
 /* ------------------------------------------------------------ file tree */
 #filetree { flex: 1; overflow: auto; padding: 4px 0; outline: none; }
 #filetree.drop-target { background: var(--accent-soft); }
