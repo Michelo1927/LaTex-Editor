@@ -9,6 +9,8 @@ const { compile, _auxSuspect, _missingFile } = require('../src/main/tectonic');
 test('_missingFile recognises an uncached package', () => {
   assert.ok(_missingFile("! LaTeX Error: File `ytableau.sty' not found."));
   assert.ok(_missingFile('! Font TU/lmr/m/n/14.4=[lmroman12-regular]:mapping=tex-text; at 14.4pt not loadable: Metric (TFM) file or installed font not found.'));
+  // cache di Tectonic vuota (primo avvio): manca il file del formato LaTeX
+  assert.ok(_missingFile('error: failed to open input file "tectonic-format-latex.tex"'));
   assert.ok(!_missingFile('! Undefined control sequence.'));
 });
 

@@ -258,9 +258,10 @@ function hasPrev(absOut, base) {
   return fs.existsSync(path.join(absOut, PREV_DIR, base + '.aux'));
 }
 
-/** Pacchetto/file non presente nella cache locale (solo con --only-cached). */
+/** Pacchetto/file non presente nella cache locale (solo con --only-cached).
+ *  Con la cache vuota (primo avvio) manca persino il formato: "failed to open input file "tectonic-format-latex.tex"". */
 function missingFile(text) {
-  return /File `[^']+' not found|not loadable: Metric \(TFM\) file|font not found|not found in (?:the )?(?:local )?cache|cannot be found in the bundle|couldn't find|could not find|no such file/i.test(text);
+  return /File `[^']+' not found|not loadable: Metric \(TFM\) file|font not found|not found in (?:the )?(?:local )?cache|cannot be found in the bundle|couldn't find|could not find|no such file|failed to open input file/i.test(text);
 }
 
 /** Solo le righe d'errore: il primo "! …" del log (con la riga successiva, che TeX va a capo a 79) e gli "error:" di Tectonic. */
