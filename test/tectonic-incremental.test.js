@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { compile, _auxSuspect, _missingFile } = require('../src/main/tectonic');
+const { compile, _auxSuspect, _missingFile, _errorLines } = require('../src/main/tectonic');
 
 test('_missingFile recognises an uncached package', () => {
   assert.ok(_missingFile("! LaTeX Error: File `ytableau.sty' not found."));
@@ -12,6 +12,15 @@ test('_missingFile recognises an uncached package', () => {
   // cache di Tectonic vuota (primo avvio): manca il file del formato LaTeX
   assert.ok(_missingFile('error: failed to open input file "tectonic-format-latex.tex"'));
   assert.ok(!_missingFile('! Undefined control sequence.'));
+});
+
+test('font PostScript non in cache: si riprova online', () => {
+  const stderr = 'warning: qualcosa\nerror: something bad happened inside xdvipdfmx; its output follows:\n'
+    + 'error: the xdvipdfmx engine had an unrecoverable error\n'
+    + 'caused by: Cannot proceed without .vf or "physical" font for PDF output...';
+  assert.ok(_missingFile(_errorLines('', stderr)));
+  // un errore normale di xdvipdfmx no
+  assert.ok(!_missingFile(_errorLines('', 'error: the xdvipdfmx engine had an unrecoverable error\ncaused by: Invalid object')));
 });
 
 test('_auxSuspect flags errors raised while reading auxiliary files', () => {

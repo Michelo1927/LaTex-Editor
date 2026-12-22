@@ -21,6 +21,7 @@ Altri comandi:
 | Comando | Cosa fa |
 |---|---|
 | `npm test` | Test dei moduli (parser del log, SyncTeX, completamento, template, viewer) |
+| `npm run test:e2e` | Prove nell'app vera (cambio progetto, salvataggi, chiusura, file esterni), con dati separati e senza Tectonic |
 | `npm run build` | Rigenera soltanto il bundle del renderer in `dist/` |
 | `npm run dist` | Crea l'installer Windows (.exe) con electron-builder in `release/` |
 
@@ -29,6 +30,8 @@ Altri comandi:
 - **Progetti multi-file**: apri una cartella, crea, rinomina (F2), sposta (trascina) ed
   elimina file e cartelle (nel Cestino), importa immagini o `.bib` trascinandoli nella
   finestra, scegli il file principale (clic destro → *Imposta come file principale*).
+- **I file restano com'erano**: si conservano codifica (UTF-8, UTF-16, Windows-1252/Latin-1) e fine riga
+  (CRLF o LF); le modifiche fatte da altri programmi compaiono da sole, anche nelle schede non attive.
 - **Schede dei file aperti** sopra l'editor: clic per passare da un file all'altro,
   Ctrl+Tab / Ctrl+Maiusc+Tab per scorrerle, × o clic centrale o Ctrl+W per chiuderle,
   trascinamento per riordinarle. Seguono rinomine ed eliminazioni e vengono ricordate per

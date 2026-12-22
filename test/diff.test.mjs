@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert';
-import { diffLines } from '../src/renderer/diff.js';
+import { diffLines, minimalChange } from '../src/renderer/diff.js';
 
 const summary = (d) => d.map((r) => (r.type === 'same' ? ' ' : r.type === 'add' ? '+' : '-') + r.text).join('|');
 
@@ -51,4 +51,12 @@ test('CRLF treated as LF and performance on large input', () => {
   assert.ok(Date.now() - t0 < 3000);
   assert.strictEqual(d.filter((r) => r.type === 'add').length, 3);
   assert.strictEqual(d.filter((r) => r.type === 'del').length, 4);
+});
+
+test('minimalChange: cambia solo la parte diversa', () => {
+  const apply = (a, c) => (c ? a.slice(0, c.from) + c.insert + a.slice(c.to) : a);
+  assert.equal(minimalChange('uguale', 'uguale'), null);
+  assert.deepEqual(minimalChange('abXcd', 'abYYcd'), { from: 2, to: 3, insert: 'YY' });
+  const cases = ['', 'a', 'aa', 'aaa', 'aba', 'abab', 'riga 1\nriga 2\n', 'riga 1\nriga 1\nriga 2\n', 'x\u{1D6FC}y', 'x\u{1D6FD}y'];
+  for (const a of cases) for (const b of cases) assert.equal(apply(a, minimalChange(a, b)), b);
 });

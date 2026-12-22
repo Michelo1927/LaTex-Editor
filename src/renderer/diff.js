@@ -58,6 +58,17 @@ function myers(a, b) {
   return ops.reverse();
 }
 
+/** Modifica minima { from, to, insert } che trasforma a in b (prefisso e suffisso comuni esclusi); null se uguali. */
+export function minimalChange(a, b) {
+  if (a === b) return null;
+  const max = Math.min(a.length, b.length);
+  let from = 0;
+  while (from < max && a.charCodeAt(from) === b.charCodeAt(from)) from++;
+  let end = 0;
+  while (end < max - from && a.charCodeAt(a.length - 1 - end) === b.charCodeAt(b.length - 1 - end)) end++;
+  return { from, to: a.length - end, insert: b.slice(from, b.length - end) };
+}
+
 export function diffLines(aText, bText) {
   const a = toLines(aText);
   const b = toLines(bText);

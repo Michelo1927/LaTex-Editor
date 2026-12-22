@@ -18,6 +18,18 @@ const { createUpdater } = require('./updater');
 
 const APP_ROOT = path.resolve(__dirname, '..', '..');
 
+// Una sola istanza per cartella dati: due copie si sovrascriverebbero impostazioni e compilazioni.
+const isFirstInstance = app.requestSingleInstanceLock();
+if (!isFirstInstance) {
+  console.log('LaTeX Editor è già aperto: porto in primo piano quella finestra.');
+  app.quit();
+}
+app.on('second-instance', () => {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.focus();
+});
+
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
 ]);
@@ -50,9 +62,7 @@ const DEFAULT_SETTINGS = {
 const updater = createUpdater({
   getWindow: () => win,
   isEnabled: () => settings.autoUpdate !== false,
-  beforeInstall: () => (win && !win.isDestroyed()
-    ? win.webContents.executeJavaScript('window.__saveAll ? window.__saveAll() : null')
-    : Promise.resolve()),
+  beforeInstall: () => flushRenderer(),
 });
 
 let settingsPath;
@@ -96,6 +106,33 @@ function requireProject() {
   return current;
 }
 
+// L'interfaccia dice sempre a quale progetto appartiene il file che legge o salva: mentre si
+// passa da un progetto all'altro "current" è già quello nuovo, e un salvataggio in ritardo
+// finirebbe nel file con lo stesso nome del progetto sbagliato.
+const openedDirs = new Set(); // progetti aperti in questa sessione
+function projectDir(dir) {
+  if (dir == null) return requireProject().dir;
+  if (!openedDirs.has(dir)) throw new Error('Progetto non aperto: ' + dir);
+  return dir;
+}
+
+/** Fa salvare al renderer i file modificati. Restituisce quelli non salvati, o null se non risponde. */
+async function flushRenderer(timeoutMs = 10000) {
+  if (!win || win.isDestroyed() || win.webContents.isCrashed()) return [];
+  let timer;
+  try {
+    return (await Promise.race([
+      win.webContents.executeJavaScript('window.__saveAll ? window.__saveAll() : []'),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+    ]));
+  } catch (e) {
+    console.error('Salvataggio prima della chiusura:', e);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function dirHash(dir) {
   return crypto.createHash('sha1').update(path.resolve(dir).toLowerCase()).digest('hex').slice(0, 12);
 }
@@ -116,9 +153,12 @@ async function snapshotNow(opts = {}) {
   if (!current || !history) return null;
   clearTimeout(snapTimer);
   snapTimer = null;
+  const { dir } = current; // il progetto può cambiare mentre si aspetta
+  const store = history;
   try {
-    const files = project.flattenFiles(await project.listTree(current.dir));
-    const v = await history.snapshot(current.dir, files, opts);
+    const files = project.flattenFiles(await project.listTree(dir));
+    const v = await store.snapshot(dir, files, opts);
+    if (store !== history) return v;
     lastSnapshot = Date.now();
     if (v) send('history:changed');
     return v;
@@ -144,11 +184,19 @@ function addRecent(dir) {
 function startWatcher(dir) {
   if (watcher) watcher.close();
   watcher = null;
+  clearTimeout(watchTimer);
+  // Percorsi cambiati dall'ultimo avviso (null: sconosciuti, quindi vanno ricontrollati tutti).
+  let changed = new Set();
   try {
     watcher = fs.watch(dir, { recursive: true }, (_evt, filename) => {
       if (filename && /(^|[\\/])\./.test(filename)) return;
+      if (!filename) changed = null;
+      else if (changed) changed.add(String(filename).split(path.sep).join('/'));
       clearTimeout(watchTimer);
-      watchTimer = setTimeout(() => send('fs:changed'), 300);
+      watchTimer = setTimeout(() => {
+        send('fs:changed', changed && [...changed]);
+        changed = new Set();
+      }, 300);
     });
     watcher.on('error', () => {});
   } catch { /* fs.watch ricorsivo non disponibile */ }
@@ -160,6 +208,8 @@ async function openProject(dir) {
   const saved = settings.projects[dir] || {};
   let mainFile = saved.mainFile;
   if (!mainFile || !fs.existsSync(path.join(dir, mainFile))) mainFile = await project.detectMainFile(dir, tree);
+  tectonic.cancelCompile(); // quella del progetto precedente non serve più
+  openedDirs.add(dir);
   current = { dir, name: path.basename(dir), mainFile };
   settings.projects[dir] = { ...saved, mainFile };
   syncCache = null;
@@ -253,7 +303,7 @@ function buildMenu() {
         { label: 'Riduci PDF', accelerator: 'CmdOrCtrl+-', click: m('pdf-zoom-out') },
         { label: 'Adatta PDF alla larghezza', accelerator: 'CmdOrCtrl+0', click: m('pdf-fit-width') },
         { type: 'separator' },
-        { label: 'Ricarica', role: 'reload' },
+        { label: 'Ricarica', accelerator: 'CmdOrCtrl+R', click: async () => { if ((await flushRenderer())?.length === 0) win.webContents.reload(); } },
         { label: 'Strumenti per sviluppatori', role: 'toggleDevTools' },
         { label: 'Schermo intero', role: 'togglefullscreen' },
       ],
@@ -339,6 +389,7 @@ function registerIpc() {
   handle('project:recent', () => settings.recent.filter((d) => fs.existsSync(d)));
   handle('project:current', () => current);
   handle('project:close', () => {
+    tectonic.cancelCompile();
     current = null;
     settings.lastProject = null;
     saveSettings();
@@ -366,11 +417,13 @@ function registerIpc() {
 
   // filesystem
   handle('fs:tree', () => project.listTree(requireProject().dir));
-  handle('fs:read', (rel) => project.readText(requireProject().dir, rel));
+  handle('fs:open', (rel, dir) => project.openText(projectDir(dir), rel));
+  handle('fs:read', (rel, dir) => project.readText(projectDir(dir), rel));
   handle('fs:readBinary', (rel) => project.readBinary(requireProject().dir, rel));
-  handle('fs:write', async (rel, text) => {
-    await project.writeText(requireProject().dir, rel, text);
-    scheduleSnapshot();
+  handle('fs:write', async (rel, text, dir) => {
+    const target = projectDir(dir);
+    await project.writeText(target, rel, text);
+    if (current && current.dir === target) scheduleSnapshot();
   });
   handle('fs:createFile', (rel, text) => project.createFile(requireProject().dir, rel, text || ''));
   handle('fs:createFolder', (rel) => project.createFolder(requireProject().dir, rel));
@@ -444,12 +497,13 @@ function registerIpc() {
     }
     let pdf = null;
     if (res.pdfPath && fs.existsSync(res.pdfPath)) pdf = new Uint8Array(fs.readFileSync(res.pdfPath));
-    if (res.synctexPath) {
+    const stillOpen = current === p; // nel frattempo si può aver aperto un altro progetto
+    if (res.synctexPath && stillOpen) {
       lastSynctexPath = res.synctexPath;
       syncCache = null;
     }
     const hasErrors = diagnostics.some((d) => d.severity === 'error');
-    if (res.ok && pdf && !hasErrors) snapshotNow();
+    if (res.ok && pdf && !hasErrors && stillOpen) snapshotNow();
     return {
       ok: !!res.ok && !!pdf,
       hasErrors,
@@ -596,6 +650,7 @@ function registerIpc() {
     const dest = path.join(path.dirname(dir), newName);
     if (fs.existsSync(dest)) throw new Error(`Esiste già una cartella "${newName}"`);
     await fs.promises.rename(dir, dest);
+    openedDirs.delete(dir);
     settings.recent = settings.recent.map((d) => (d === dir ? dest : d));
     if (settings.projects[dir]) { settings.projects[dest] = settings.projects[dir]; delete settings.projects[dir]; }
     saveSettings();
@@ -615,6 +670,7 @@ function registerIpc() {
   });
   handle('projects:trash', async (dir) => {
     ensureNotOpen(dir);
+    openedDirs.delete(dir);
     await shell.trashItem(dir);
     forget(dir);
   });
@@ -732,7 +788,33 @@ function createWindow() {
   win.once('ready-to-show', () => win.show());
   win.on('enter-full-screen', () => send('window:fullscreen', true));
   win.on('leave-full-screen', () => send('window:fullscreen', false));
-  win.on('close', () => {
+  // Prima di chiudere si aspetta che i file modificati siano scritti davvero sul disco.
+  let closing = false;
+  let canClose = false;
+  win.on('close', (e) => {
+    if (!canClose) {
+      e.preventDefault();
+      if (closing) return;
+      closing = true;
+      flushRenderer().then(async (unsaved) => {
+        if (win.isDestroyed()) return;
+        if (!unsaved || unsaved.length) {
+          const { response } = await dialog.showMessageBox(win, {
+            type: 'warning',
+            title: 'Modifiche non salvate',
+            message: 'Non è stato possibile salvare tutte le modifiche.',
+            detail: unsaved ? unsaved.join('\n') : 'L\'editor non risponde.',
+            buttons: ['Annulla', 'Chiudi senza salvare'],
+            defaultId: 0,
+            cancelId: 0,
+          });
+          if (response !== 1) return;
+        }
+        canClose = true;
+        win.close();
+      }).finally(() => { closing = false; });
+      return;
+    }
     settings.windowBounds = win.getBounds();
     try { fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2)); } catch { /* ignore */ }
   });
@@ -767,6 +849,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  if (!isFirstInstance) return;
   loadSettings();
   protocol.handle('app', (req) => {
     const url = new URL(req.url);

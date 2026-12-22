@@ -2,6 +2,7 @@
 // Project-wide search & replace. Lines are 1-based, columns are 1-based (UTF-16 units).
 const fs = require('fs');
 const path = require('path');
+const { decode, encode, writeAtomic } = require('./textfile');
 
 const MAX_RESULTS = 2000;
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
@@ -41,9 +42,9 @@ async function readText(projectDir, rel) {
   try {
     const st = await fs.promises.stat(full);
     if (!st.isFile() || st.size > MAX_FILE_SIZE) return null;
-    const text = await fs.promises.readFile(full, 'utf8');
+    const { text, encoding, bom } = decode(await fs.promises.readFile(full));
     if (text.indexOf('\0') !== -1) return null;
-    return { full, text };
+    return { full, text, encoding, bom };
   } catch {
     return null;
   }
@@ -131,7 +132,7 @@ async function replaceInProject(projectDir, relFiles, opts = {}) {
     }).join('');
     if (fileCount > 0 && out !== f.text) {
       try {
-        await fs.promises.writeFile(f.full, out, 'utf8');
+        await writeAtomic(f.full, encode(out, f));
       } catch {
         continue;
       }

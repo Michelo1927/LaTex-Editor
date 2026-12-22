@@ -259,15 +259,16 @@ function hasPrev(absOut, base) {
 }
 
 /** Pacchetto/file non presente nella cache locale (solo con --only-cached).
+ *  Se manca un font PostScript se ne accorge solo xdvipdfmx: 'Cannot proceed without .vf or "physical" font'.
  *  Con la cache vuota (primo avvio) manca persino il formato: "failed to open input file "tectonic-format-latex.tex"". */
 function missingFile(text) {
-  return /File `[^']+' not found|not loadable: Metric \(TFM\) file|font not found|not found in (?:the )?(?:local )?cache|cannot be found in the bundle|couldn't find|could not find|no such file|failed to open input file/i.test(text);
+  return /File `[^']+' not found|not loadable: Metric \(TFM\) file|font not found|not found in (?:the )?(?:local )?cache|cannot be found in the bundle|couldn't find|could not find|no such file|failed to open input file|without \.vf or "physical" font/i.test(text);
 }
 
-/** Solo le righe d'errore: il primo "! …" del log (con la riga successiva, che TeX va a capo a 79) e gli "error:" di Tectonic. */
+/** Solo le righe d'errore: il primo "! …" del log (con la riga successiva, che TeX va a capo a 79) e gli "error:"/"caused by:" di Tectonic. */
 function errorLines(log, stderr) {
   const m = /^! .*(?:\n.*)?/m.exec(log || '');
-  const errs = String(stderr || '').split(/\r?\n/).filter((l) => /^error:/.test(l));
+  const errs = String(stderr || '').split(/\r?\n/).filter((l) => /^(?:error|caused by):/.test(l));
   return [m ? m[0] : '', ...errs].join('\n');
 }
 
@@ -387,4 +388,4 @@ async function compile({ tectonicPath, projectDir, mainFile, outDir, onOutput, i
   };
 }
 
-module.exports = { findTectonic, downloadTectonic, compile, cancelCompile, _assetSuffix, _auxSuspect: auxSuspect, _missingFile: missingFile };
+module.exports = { findTectonic, downloadTectonic, compile, cancelCompile, _assetSuffix, _auxSuspect: auxSuspect, _missingFile: missingFile, _errorLines: errorLines };

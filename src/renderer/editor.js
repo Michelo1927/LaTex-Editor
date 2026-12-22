@@ -20,6 +20,7 @@ import { oneDark } from '@codemirror/theme-one-dark';
 import katex from 'katex';
 import { latexCompletionSource } from './completion.js';
 import { findMathAt } from './mathpreview.js';
+import { minimalChange } from './diff.js';
 
 const lightTheme = EditorView.theme({
   '&': { backgroundColor: '#ffffff', color: '#1f2328' },
@@ -245,7 +246,10 @@ export function createEditor(parent, opts) {
       },
     }),
     EditorView.updateListener.of((u) => {
-      if (u.docChanged && currentPath) onChange(currentPath, u.state);
+      if (u.docChanged && currentPath) {
+        // external: testo riletto dal disco, quindi non c'è niente da salvare.
+        onChange(currentPath, u.state, { external: u.transactions.every((t) => !t.docChanged || t.isUserEvent('external')) });
+      }
       if (u.selectionSet || u.docChanged) {
         const pos = u.state.selection.main.head;
         const line = u.state.doc.lineAt(pos);
@@ -318,17 +322,21 @@ export function createEditor(parent, opts) {
       const s = states.get(path);
       return s ? s.doc.toString() : null;
     },
-    /** Sostituisce il contenuto (es. file modificato all'esterno) mantenendo la cronologia separata. */
+    /** File con uno stato in memoria (anche con la scheda chiusa). */
+    paths: () => [...new Set([...states.keys(), ...(currentPath ? [currentPath] : [])])],
+    /** Allinea il contenuto a quello su disco cambiando solo la parte diversa: cursore e Annulla restano. */
     replaceDoc(path, text) {
-      if (path === currentPath) {
-        const cur = view.state.doc.toString();
-        if (cur === text) return;
-        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, userEvent: 'external' });
-      } else {
-        states.delete(path);
-      }
+      const state = path === currentPath ? view.state : states.get(path);
+      const changes = state && minimalChange(state.doc.toString(), text);
+      if (!changes) return;
+      const tr = { changes, userEvent: 'external' };
+      if (path === currentPath) view.dispatch(tr);
+      else states.set(path, state.update(tr).state);
     },
     reset() {
+      // Prima currentPath: closeView metterebbe da parte il file aperto, che riapparirebbe
+      // al posto di quello con lo stesso nome nel progetto successivo.
+      currentPath = null;
       states.clear();
       diagnostics.clear();
       api.closeView();

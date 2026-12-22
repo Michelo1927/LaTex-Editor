@@ -21,6 +21,7 @@ export class FileTree {
     this.selected = null;
     this.mainFile = null;
     this.dragPath = null;
+    this.renaming = null; // rinomina in corso: { cancel() }
 
     this.el.addEventListener('keydown', (e) => {
       if (e.key === 'F2' && this.selected && !e.target.classList.contains('tree-rename')) {
@@ -75,6 +76,7 @@ export class FileTree {
   }
 
   render() {
+    if (this.renaming) return; // si ridisegna alla fine della rinomina, senza interromperla
     const frag = document.createDocumentFragment();
     const walk = (nodes, depth) => {
       for (const n of nodes) {
@@ -188,7 +190,7 @@ export class FileTree {
   /** Rinomina inline: sostituisce il nome con un campo di testo. */
   startRename(path) {
     const row = this.el.querySelector(`.tree-item[data-path="${CSS.escape(path)}"]`);
-    if (!row) return;
+    if (!row || this.renaming) return;
     const nameEl = row.querySelector('.fname');
     const oldName = nameEl.textContent;
     const input = document.createElement('input');
@@ -203,6 +205,7 @@ export class FileTree {
     const finish = (commit) => {
       if (done) return;
       done = true;
+      this.renaming = null;
       const val = input.value.trim();
       if (commit && val && val !== oldName && !/[\\/:*?"<>|]/.test(val)) {
         const dir = path.split('/').slice(0, -1).join('/');
@@ -217,7 +220,12 @@ export class FileTree {
       if (e.key === 'Escape') finish(false);
     });
     input.addEventListener('blur', () => finish(true));
+    this.renaming = { cancel: () => finish(false) };
     input.addEventListener('click', (e) => e.stopPropagation());
+  }
+
+  cancelRename() {
+    this.renaming?.cancel();
   }
 
   /** Cartella "corrente" per creare file: la cartella selezionata o quella del file selezionato. */

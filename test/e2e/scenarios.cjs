@@ -1,0 +1,371 @@
+'use strict';
+// Scenari end-to-end: descrivono il comportamento CORRETTO dell'app.
+//   prepara(H)   crea progetti e impostazioni prima del caricamento dell'app
+//   esegui(H)    guida la finestra (nel processo Electron)
+//   verifica(c)  controlli fatti da run.mjs dopo la fine del processo
+//   orchestra(c) usata al posto del lancio singolo (più processi)
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { doc } = require('./util.cjs');
+
+const uguale = (trovato, atteso, cosa) =>
+  assert.equal(trovato, atteso, `${cosa}: atteso ${JSON.stringify(atteso)}, trovato ${JSON.stringify(trovato)}`);
+
+/** Aspetta che il file abbia il contenuto atteso, poi lo verifica. */
+async function suDisco(H, rel, atteso, cosa, ms = 3000) {
+  await H.aspetta(() => H.leggi(rel) === atteso, ms);
+  uguale(H.leggi(rel), atteso, cosa);
+}
+
+/** Due progetti con un main.tex ciascuno, A aperto. */
+function dueProgetti(H) {
+  const A = H.progetto('A', { 'main.tex': doc('TESTO DI A') });
+  const B = H.progetto('B', { 'main.tex': doc('TESTO DI B') });
+  H.impostazioni({ lastProject: A, recent: [A, B] });
+}
+
+/** Un progetto P con i file dati, aperto all'avvio. */
+function unProgetto(H, files, progetto) {
+  const P = H.progetto('P', files);
+  H.impostazioni({ lastProject: P, recent: [P], ...(progetto ? { projects: { [P]: progetto } } : {}) });
+}
+
+const testoEditor = async (H, atteso, cosa, ms = 3000) => {
+  await H.aspetta(async () => (await H.testo()) === atteso, ms);
+  uguale(await H.testo(), atteso, cosa);
+};
+
+const menuAlbero = (H, file, voce) => H.js(`(() => {
+  const r = document.querySelector('.tree-item[data-path=${JSON.stringify(file)}]');
+  r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 50, clientY: 100 }));
+  [...document.querySelectorAll('#context-menu button')].find(b => b.textContent === ${JSON.stringify(voce)}).click();
+})()`);
+
+// ---- chiusura della finestra
+const UNO = doc('PRIMO FILE');
+const DUE = 'SECONDO FILE\n';
+const GRANDE = doc('INIZIO\n' + ('parola '.repeat(14) + '\n').repeat(Math.ceil((5 * 1024 * 1024) / 99)));
+
+// ---- cursore e file modificati fuori
+const RIGHE = doc(Array.from({ length: 30 }, (_, i) => 'riga ' + i).join('\n'));
+const FUORI = RIGHE + '% aggiunta da fuori\n';
+const CRLF = RIGHE.replace(/\n/g, '\r\n');
+
+async function vaiAllaRiga(H, n) {
+  await H.fuoco(); // una volta sola, prima di muoversi
+  await H.js(`document.querySelector('.cm-content').focus()`);
+  for (let i = 1; i < n; i++) H.tasto('Down');
+  await H.aspetta(async () => (await H.riga()) === n, 2000);
+  uguale(await H.riga(), n, 'riga del cursore prima della prova');
+}
+
+// ---- latin1
+const LATIN1 = Buffer.from(doc('perché è così'), 'latin1');
+
+const BATTUTE = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01234567';
+
+module.exports = [
+  {
+    nome: 'switch-same-name',
+    prepara: dueProgetti,
+    async esegui(H) {
+      await H.pronto('A', 'TESTO DI A');
+      H.apri(H.dir('B'));
+      await H.attendi(`document.getElementById('project-name').textContent === 'B'`, 'progetto B aperto');
+      await testoEditor(H, doc('TESTO DI B'), "l'editor deve mostrare il testo di B");
+      await H.sleep(200);
+      await H.scrivi('X');
+      await suDisco(H, 'B/main.tex', 'X' + doc('TESTO DI B'), 'B/main.tex dopo aver scritto un carattere');
+      uguale(H.leggi('A/main.tex'), doc('TESTO DI A'), 'A/main.tex non deve cambiare');
+    },
+  },
+  {
+    nome: 'dirty-switch',
+    prepara: dueProgetti,
+    async esegui(H) {
+      await H.pronto('A', 'TESTO DI A');
+      await H.scrivi('NUOVO ');
+      await H.sleep(100);
+      H.apri(H.dir('B'));
+      await H.attendi(`document.getElementById('project-name').textContent === 'B'`, 'progetto B aperto');
+      await H.sleep(1200); // oltre il salvataggio automatico (700 ms)
+      uguale(H.leggi('A/main.tex'), 'NUOVO ' + doc('TESTO DI A'), 'A/main.tex deve avere il testo appena scritto');
+      uguale(H.leggi('B/main.tex'), doc('TESTO DI B'), 'B/main.tex deve restare identico');
+    },
+  },
+  {
+    nome: 'typing-during-switch',
+    prepara: dueProgetti,
+    async esegui(H) {
+      const project = require(path.join(H.appDir, 'src', 'main', 'project.js'));
+      const vero = project.readIndexSources;
+      let rallentata = false;
+      project.readIndexSources = async (dir, tree) => {
+        if (path.basename(dir) === 'B') {
+          rallentata = true;
+          await H.sleep(1500);
+        }
+        return vero(dir, tree);
+      };
+      await H.pronto('A', 'TESTO DI A');
+      H.apri(H.dir('B'));
+      await H.sleep(400);
+      await H.scrivi('Z');
+      await H.attendi(`document.getElementById('project-name').textContent === 'B'`, 'progetto B aperto');
+      await H.sleep(1200);
+      assert.ok(rallentata, "l'apertura di B non è passata da readIndexSources: il ritardo non è stato applicato");
+      uguale(H.leggi('A/main.tex'), 'Z' + doc('TESTO DI A'), 'A/main.tex deve avere il testo scritto durante il cambio');
+      uguale(H.leggi('B/main.tex'), doc('TESTO DI B'), 'B/main.tex deve restare identico');
+      await testoEditor(H, doc('TESTO DI B'), "alla fine l'editor deve mostrare B");
+    },
+  },
+  {
+    nome: 'close-two-files',
+    chiudeDaSola: true,
+    ripeti: 3,
+    prepara(H) {
+      unProgetto(H, { 'main.tex': UNO, 'due.tex': DUE }, { mainFile: 'main.tex', lastFile: 'main.tex', openTabs: ['main.tex', 'due.tex'] });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRIMO FILE');
+      await H.scrivi('UNO ');
+      await H.scheda('due.tex');
+      await H.attendi(`document.querySelector('.cm-content').textContent.includes('SECONDO FILE')`, 'scheda due.tex');
+      await H.scrivi('DUE ');
+      await H.attendi(`document.querySelector('.cm-content').textContent.includes('DUE SECONDO')`, 'testo in due.tex');
+      H.win().close();
+    },
+    verifica(c) {
+      uguale(c.leggi('P/main.tex'), 'UNO ' + UNO, 'main.tex dopo la chiusura');
+      uguale(c.leggi('P/due.tex'), 'DUE ' + DUE, 'due.tex dopo la chiusura');
+    },
+  },
+  {
+    nome: 'close-big',
+    chiudeDaSola: true,
+    prepara(H) {
+      unProgetto(H, { 'main.tex': GRANDE });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'INIZIO');
+      await H.scrivi('ULTIMA ');
+      await H.sleep(150);
+      H.win().close();
+    },
+    verifica(c) {
+      const atteso = Buffer.from('ULTIMA ' + GRANDE);
+      const trovato = c.byte('P/main.tex');
+      assert.ok(trovato.equals(atteso), `main.tex da 5 MB dopo la chiusura: attesi ${atteso.length} byte con la modifica, `
+        + `trovati ${trovato.length} byte che iniziano con ${JSON.stringify(trovato.subarray(0, 30).toString())}`);
+    },
+  },
+  {
+    nome: 'external-background',
+    prepara(H) {
+      unProgetto(H,
+        { 'main.tex': doc('PRINCIPALE'), 'cap.tex': 'CAP VECCHIO\n', 'r.bib': '@book{vecchia,\n title={x}}\n' },
+        { mainFile: 'main.tex', lastFile: 'cap.tex', openTabs: ['main.tex', 'cap.tex'] });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'CAP VECCHIO'); // cap.tex è così caricato nell'editor
+      await H.scheda('main.tex');
+      await H.attendi(`document.querySelector('.cm-content').textContent.includes('PRINCIPALE')`, 'scheda main.tex');
+      await H.sleep(300);
+      H.scrivifile('P/cap.tex', 'CAP MODIFICATO FUORI\n');
+      H.scrivifile('P/r.bib', '@book{nuova,\n title={x}}\n');
+      await H.sleep(1000);
+      await H.js(`dispatchEvent(new Event('focus'))`); // l'utente torna nella finestra
+      await H.sleep(600);
+      await H.scheda('cap.tex');
+      await H.attendi(`document.querySelector('.file-tab.active').dataset.path === 'cap.tex'
+        && document.querySelector('.cm-content').textContent.includes('CAP')`, 'scheda cap.tex');
+      await testoEditor(H, 'CAP MODIFICATO FUORI\n', 'la scheda cap.tex deve mostrare il testo nuovo', 2000);
+      await H.scrivi('Z');
+      await suDisco(H, 'P/cap.tex', 'ZCAP MODIFICATO FUORI\n', 'cap.tex dopo aver scritto deve conservare il testo esterno');
+      await H.js(`[...document.querySelectorAll('.fb-btn')].find(b => b.title.startsWith('Citazione')).click()`);
+      await H.attendi(`!!document.querySelector('.fb-list li')`, 'elenco delle citazioni');
+      const chiavi = await H.js(`[...document.querySelectorAll('.fb-list li')].map(l => l.textContent)`);
+      assert.ok(chiavi.includes('nuova'), `il selettore delle citazioni deve proporre "nuova", propone ${JSON.stringify(chiavi)}`);
+    },
+  },
+  {
+    nome: 'external-current',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': RIGHE });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'riga 0');
+      await vaiAllaRiga(H, 10);
+      H.scrivifile('P/main.tex', FUORI);
+      const mostrato = () => H.aspetta(async () => (await H.testo()) === FUORI, 1200);
+      if (!(await mostrato())) await H.js(`dispatchEvent(new Event('focus'))`);
+      await mostrato();
+      uguale(await H.testo(), FUORI, "l'editor deve mostrare il testo cambiato fuori");
+      uguale(await H.riga(), 10, 'riga del cursore dopo la ricarica');
+      await H.sleep(1500);
+      uguale(H.leggi('P/main.tex'), FUORI, 'main.tex deve restare la versione esterna');
+    },
+  },
+  {
+    nome: 'typing-while-watching',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('CORPO') });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'CORPO');
+      for (let i = 0; i < BATTUTE.length; i++) {
+        await H.scrivi(BATTUTE[i]);
+        await H.sleep((i + 1) % 15 ? 60 : 900);
+      }
+      const atteso = BATTUTE + doc('CORPO');
+      await testoEditor(H, atteso, "l'editor deve avere tutti i caratteri in ordine");
+      await suDisco(H, 'P/main.tex', atteso, 'main.tex deve avere tutti i caratteri in ordine');
+    },
+  },
+  {
+    nome: 'latin1',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': LATIN1 });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'perch');
+      uguale((await H.testo()).split('\n')[2], 'perché è così', "l'editor deve mostrare le lettere accentate");
+      await H.scrivi('x');
+      const atteso = Buffer.concat([Buffer.from('x'), LATIN1]);
+      await H.aspetta(() => H.byte('P/main.tex').equals(atteso), 3000);
+      uguale(H.byte('P/main.tex').toString('hex'), atteso.toString('hex'), 'byte su disco (Windows-1252 con in più solo la x)');
+    },
+  },
+  {
+    nome: 'crlf',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': CRLF });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'riga 0');
+      await vaiAllaRiga(H, 13);
+      for (let i = 0; i < 2; i++) {
+        await H.js(`dispatchEvent(new Event('focus'))`);
+        await H.sleep(400);
+      }
+      uguale(await H.riga(), 13, 'riga del cursore dopo due ritorni alla finestra');
+      await H.scrivi('x');
+      const righe = CRLF.split('\r\n');
+      righe[12] = 'x' + righe[12];
+      await suDisco(H, 'P/main.tex', righe.join('\r\n'), 'main.tex deve avere la x sulla riga 13 e tutte le righe CRLF');
+    },
+  },
+  {
+    nome: 'wrong-pdf',
+    prepara(H) {
+      const A = H.progetto('progettoA', { 'main.tex': doc('TESTO DI A') });
+      const B = H.progetto('progettoB', { 'main.tex': doc('\\comandoinesistente TESTOB') });
+      H.impostazioni({ lastProject: A, recent: [A, B] });
+    },
+    async esegui(H) {
+      await H.pronto('progettoA', 'TESTO DI A');
+      // controllo del controllo: il testo del PDF finto si legge nel visualizzatore
+      await H.attendi(`[...document.querySelectorAll('.pdf-page')].some(p => p.textContent.includes('progettoA'))`, 'testo del PDF di A');
+      await H.js(`(() => {
+        window.__pdfSbagliato = false;
+        const controlla = () => {
+          if (document.getElementById('project-name').textContent !== 'progettoB') return;
+          if ([...document.querySelectorAll('.pdf-page')].some(p => p.textContent.includes('progettoA'))) window.__pdfSbagliato = true;
+        };
+        new MutationObserver(controlla).observe(document.body, { subtree: true, childList: true, characterData: true });
+        setInterval(controlla, 25);
+      })()`);
+      H.ritardoCompilazione = 1500;
+      H.menu('compile');
+      await H.attendi(`document.getElementById('btn-compile').classList.contains('running')`, 'compilazione di A in corso');
+      H.apri(H.dir('progettoB'));
+      await H.attendi(`document.getElementById('project-name').textContent === 'progettoB'`, 'progetto B aperto');
+      const compilatoB = await H.aspetta(() => H.compilazioni.some((c) => c.progetto === 'progettoB'), 5000);
+      await H.aspetta(() => H.js(`!document.getElementById('btn-compile').classList.contains('running')`), 5000);
+      await H.sleep(800); // il testo delle pagine compare poco dopo il caricamento
+      assert.equal(await H.js('window.__pdfSbagliato'), false, 'il visualizzatore ha mostrato il PDF di A mentre era aperto il progetto B');
+      assert.ok(compilatoB, 'il progetto B non è mai stato compilato');
+    },
+  },
+  {
+    nome: 'enter-on-cancel',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('PRINCIPALE'), 'capitolo.tex': 'CAP\n' });
+    },
+    async esegui(H) {
+      const cestinati = [];
+      H.shell.trashItem = async (p) => { cestinati.push(path.basename(p)); };
+      await H.pronto('P', 'PRINCIPALE');
+      await H.fuoco();
+      const invio = async (pulsante) => {
+        await menuAlbero(H, 'capitolo.tex', 'Elimina');
+        await H.attendi(`!document.getElementById('modal-backdrop').hidden`, 'finestra di conferma');
+        await H.js(`[...document.querySelectorAll('#modal-buttons button')].find(b => b.textContent === '${pulsante}').focus()`);
+        uguale(await H.js('document.activeElement.textContent'), pulsante, 'pulsante a fuoco');
+        H.tasto('Return');
+        await H.aspetta(() => H.js(`document.getElementById('modal-backdrop').hidden`), 2000);
+        await H.sleep(400);
+        assert.ok(await H.js(`document.getElementById('modal-backdrop').hidden`), `Invio su "${pulsante}" deve chiudere la finestra`);
+      };
+      await invio('Annulla');
+      assert.deepEqual(cestinati, [], `Invio con "Annulla" a fuoco non deve cestinare nulla, cestinati: ${cestinati.join(', ')}`);
+      await invio('Elimina');
+      assert.deepEqual(cestinati, ['capitolo.tex'], `Invio con "Elimina" a fuoco deve cestinare capitolo.tex, cestinati: ${JSON.stringify(cestinati)}`);
+    },
+  },
+  {
+    nome: 'rename-during-refresh',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('PRINCIPALE'), 'capitolo.tex': 'CAP\n' });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      await H.fuoco();
+      await menuAlbero(H, 'capitolo.tex', 'Rinomina');
+      await H.attendi(`document.activeElement.classList.contains('tree-rename')`, 'campo di rinomina');
+      await H.win().webContents.insertText('intro'); // sostituisce il nome selezionato, resta ".tex"
+      const campo = () => H.js(`document.querySelector('.tree-rename')?.value ?? null`);
+      uguale(await campo(), 'intro.tex', 'contenuto del campo di rinomina');
+      H.scrivifile('P/altro.tex', 'ALTRO\n');
+      await H.sleep(1500);
+      uguale(await campo(), 'intro.tex', 'il campo di rinomina deve restare aperto durante l\'aggiornamento dell\'albero');
+      H.tasto('Return');
+      await H.aspetta(() => H.esiste('P/intro.tex'), 3000);
+      assert.ok(H.esiste('P/intro.tex') && !H.esiste('P/capitolo.tex'),
+        `dopo Invio il file deve chiamarsi intro.tex, nella cartella: ${fs.readdirSync(H.dir('P')).join(', ')}`);
+      const inAlbero = () => H.js(`['intro.tex', 'altro.tex'].every(p => !!document.querySelector('.tree-item[data-path="' + p + '"]'))`);
+      await H.aspetta(inAlbero, 3000);
+      assert.ok(await inAlbero(), "l'albero deve mostrare intro.tex e altro.tex");
+    },
+  },
+  {
+    nome: 'single-instance',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('PRINCIPALE') });
+    },
+    async esegui(H) {
+      if (H.ruolo !== 'primo') return; // il secondo processo deve uscire da solo
+      await H.pronto('P', 'PRINCIPALE');
+      H.scrivifile('primo-pronto', '');
+      assert.ok(await H.aspetta(() => H.esiste('controlla'), 20000), 'run.mjs non ha chiesto il controllo');
+      uguale(H.finestre().length, 1, 'numero di finestre del primo processo');
+      assert.ok(H.win().isVisible(), 'la finestra del primo processo deve restare visibile');
+      uguale(await H.testo(), doc('PRINCIPALE'), "testo nell'editor del primo processo");
+    },
+    async orchestra({ contesto, avvia, aspetta, entro }) {
+      const primo = avvia('primo');
+      const pronto = await aspetta(() => contesto.esiste('primo-pronto') || primo.finito, 20000);
+      assert.ok(pronto && !primo.finito, 'il primo processo non si è avviato: ' + (primo.leggiEsito()?.messaggio || primo.log()));
+      const secondo = avvia('secondo');
+      const uscito = await entro(secondo.uscita, 10000);
+      const messaggio = uscito ? '' : 'il secondo processo è ancora in esecuzione dopo 10 s (nessun blocco di istanza singola)';
+      if (!uscito) secondo.uccidi();
+      contesto.scrivifile('controlla', '');
+      await entro(primo.uscita, 10000);
+      assert.ok(uscito, messaggio);
+      const e = primo.leggiEsito();
+      assert.ok(e?.ok, e?.messaggio || 'il primo processo è terminato senza esito: ' + primo.log());
+    },
+  },
+];

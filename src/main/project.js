@@ -3,6 +3,7 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const textfile = require('./textfile');
 
 const IGNORED = new Set(['node_modules', '.git', '.svn', '.vscode', '.idea', '__pycache__']);
 const TEXT_EXT = new Set([
@@ -56,8 +57,13 @@ function flattenFiles(tree, acc = []) {
   return acc;
 }
 
+/** Legge un file di testo: { text, encoding } (fine riga sempre \n; vedi textfile.js). */
+function openText(projectDir, rel) {
+  return textfile.readTextFile(resolveSafe(projectDir, rel));
+}
+
 async function readText(projectDir, rel) {
-  return fsp.readFile(resolveSafe(projectDir, rel), 'utf8');
+  return (await openText(projectDir, rel)).text;
 }
 
 async function readBinary(projectDir, rel) {
@@ -67,7 +73,7 @@ async function readBinary(projectDir, rel) {
 async function writeText(projectDir, rel, text) {
   const abs = resolveSafe(projectDir, rel);
   await fsp.mkdir(path.dirname(abs), { recursive: true });
-  await fsp.writeFile(abs, text, 'utf8');
+  await textfile.writeTextFile(abs, text);
 }
 
 async function createFile(projectDir, rel, text = '') {
@@ -175,14 +181,14 @@ async function readIndexSources(projectDir, tree) {
       const abs = resolveSafe(projectDir, f);
       const st = await fsp.stat(abs);
       if (st.size > 2 * 1024 * 1024) continue;
-      out.push({ path: f, content: await fsp.readFile(abs, 'utf8') });
+      out.push({ path: f, content: (await textfile.readTextFile(abs)).text });
     } catch { /* ignore */ }
   }
   return out;
 }
 
 module.exports = {
-  toRel, resolveSafe, isTextFile, listTree, flattenFiles, readText, readBinary, writeText,
+  toRel, resolveSafe, isTextFile, listTree, flattenFiles, openText, readText, readBinary, writeText,
   createFile, createFolder, rename, remove, importPaths, detectMainFile, readIndexSources,
   safeFileBase, saveImage,
 };

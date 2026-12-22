@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
+const { decode, writeAtomic } = require('./textfile');
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
 const MAX_AUTO = 300;
@@ -170,8 +171,9 @@ function createHistory({ storeDir }) {
       const { version } = await findVersion(id);
       if (!version || !(rel in version.files)) return null;
       const buf = await readBlob(version.files[rel]);
-      if (!buf || buf.includes(0)) return null;
-      return buf.toString('utf8');
+      if (!buf) return null;
+      const { text } = decode(buf);
+      return text.includes('\0') ? null : text;
     });
   }
 
@@ -191,7 +193,7 @@ function createHistory({ storeDir }) {
     const buf = await readBlob(hash);
     if (!buf) throw new Error('Contenuto della versione non disponibile: ' + rel);
     await fs.promises.mkdir(path.dirname(full), { recursive: true });
-    await fs.promises.writeFile(full, buf);
+    await writeAtomic(full, buf);
   }
 
   function restoreFile(projectDir, id, rel) {

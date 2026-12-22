@@ -24,9 +24,11 @@ const state = {
   tree: [],
   sources: new Map(), // path -> contenuto (.tex/.bib) per l'indice di completamento
   index: { labels: [], citeKeys: [], files: [], macros: {} },
-  dirty: new Set(),
+  dirty: new Set(), // modificati e non ancora salvati
+  writing: new Map(), // path -> numero di salvataggi in corso
+  revs: new Map(), // path -> contatore delle modifiche fatte nell'editor
   compiling: false,
-  pendingCompile: false,
+  pendingCompile: null, // opzioni della compilazione da fare appena finisce quella in corso
   diagnostics: [],
   rawOutput: '',
   rawLog: '',
@@ -76,7 +78,8 @@ function modal({ title, body = '', html = false, wide = false, input = null, but
     const primary = buttons.find((b) => b.primary);
     const onKey = (e) => {
       if (e.key === 'Escape') { e.preventDefault(); close(null); }
-      if (e.key === 'Enter' && primary) {
+      // Su un pulsante della finestra Invio preme quel pulsante (es. Annulla), non quello principale.
+      if (e.key === 'Enter' && primary && !(e.target.closest?.('button') && bd.contains(e.target))) {
         e.preventDefault();
         close(input != null ? (primary.value === true ? inp.value.trim() : primary.value) : primary.value);
       }
@@ -394,13 +397,29 @@ function scheduleIndex() {
 }
 
 // ================================================================= progetto
+/** Salva prima di lasciare il progetto; se non ci riesce chiede se continuare. */
+async function leaveProject() {
+  await saveAll();
+  if (!state.project || !state.dirty.size) return true;
+  return !!(await modal({
+    title: 'Modifiche non salvate',
+    body: `Non è stato possibile salvare: ${[...state.dirty].join(', ')}. Se continui, queste modifiche andranno perse.`,
+    buttons: [{ label: 'Annulla', value: false, primary: true }, { label: 'Continua senza salvare', value: true, danger: true }],
+  }));
+}
+
 async function openProjectData(p) {
   if (!p) return;
-  await saveAll();
+  // Ultime lettere scritte nel progetto di prima. Niente await: saveAll fissa subito testo e
+  // cartella, e fino a editor.reset() non ne possono arrivare altre.
+  saveAll();
+  tree.cancelRename();
   state.project = { dir: p.dir, name: p.name, mainFile: p.mainFile };
   state.tree = p.tree;
   state.sources = new Map((p.sources || []).map((s) => [s.path, s.content]));
   state.dirty.clear();
+  state.writing.clear();
+  state.revs.clear();
   state.diagnostics = [];
   state.rawOutput = state.rawLog = '';
   renderLog();
@@ -476,6 +495,7 @@ async function newProject(templateId) {
     return;
   }
   try {
+    if (!(await leaveProject())) return;
     const p = await api.project.createFromTemplate(templateId);
     if (p) await openProjectData(p);
   } catch (e) {
@@ -485,6 +505,7 @@ async function newProject(templateId) {
 
 async function openProjectDialog() {
   try {
+    if (!(await leaveProject())) return;
     const p = await api.project.openDialog();
     if (p) await openProjectData(p);
   } catch (e) {
@@ -494,6 +515,7 @@ async function openProjectDialog() {
 
 async function openProjectDir(dir) {
   try {
+    if (!(await leaveProject())) return;
     await openProjectData(await api.project.open(dir));
   } catch (e) {
     toast(errMsg(e), 'error');
@@ -502,9 +524,14 @@ async function openProjectDir(dir) {
 }
 
 async function closeProject() {
-  await saveAll();
+  if (!state.project || !(await leaveProject())) return;
   await api.project.close();
+  saveAll(); // lettere scritte durante la chiusura (testo e cartella si fissano subito)
+  clearTimeout(autoTimer);
+  tree.cancelRename();
   state.project = null;
+  state.pendingCompile = null;
+  state.dirty.clear();
   state.tree = [];
   editor.reset();
   tree.setTree([]);
@@ -528,9 +555,12 @@ function fileExists(path) {
 }
 
 async function refreshTree() {
-  if (!state.project) return;
+  const project = state.project;
+  if (!project) return;
   try {
-    state.tree = await api.fs.tree();
+    const nodes = await api.fs.tree();
+    if (state.project !== project) return;
+    state.tree = nodes;
     tree.setTree(state.tree);
     tabs.retain(fileExists);
     scheduleIndex();
@@ -641,8 +671,13 @@ function setupFileTabs() {
 }
 
 // ================================================================= file
+let openCount = 0;
+
 async function openFile(path) {
-  if (!state.project) return;
+  const project = state.project;
+  if (!project) return;
+  const n = ++openCount;
+  const stale = () => state.project !== project || n !== openCount; // intanto si è aperto altro
   tabs.open(path);
   tree.setSelected(path);
   $('current-file').textContent = path;
@@ -652,10 +687,13 @@ async function openFile(path) {
     $('editor').hidden = false;
     if (!editor.hasDoc(path)) {
       try {
-        const text = await api.fs.read(path);
+        const { text, encoding } = await api.fs.open(path, project.dir);
+        if (stale()) return;
         editor.openDoc(path, text);
         if (/\.(tex|bib)$/i.test(path)) state.sources.set(path, text);
+        if (encoding !== 'utf8') warnEncoding(path, encoding);
       } catch (e) {
+        if (stale()) return;
         toast('Impossibile aprire il file: ' + errMsg(e), 'error');
         return;
       }
@@ -668,6 +706,7 @@ async function openFile(path) {
   }
   // File non di testo: anteprima immagine o informazioni.
   await saveAll();
+  if (stale()) return;
   editor.closeView();
   $('editor').hidden = true;
   const box = $('image-preview');
@@ -675,6 +714,7 @@ async function openFile(path) {
   box.replaceChildren();
   if (IMAGE_RE.test(path)) {
     const bytes = await api.fs.readBinary(path);
+    if (stale()) return;
     const type = path.toLowerCase().endsWith('.svg') ? 'image/svg+xml' : 'image/' + path.split('.').pop().toLowerCase().replace('jpg', 'jpeg');
     const img = document.createElement('img');
     img.src = URL.createObjectURL(new Blob([bytes], { type }));
@@ -688,51 +728,95 @@ async function openFile(path) {
   }
 }
 
-function onDocChange(path, edState) {
-  state.dirty.add(path);
+/** Il file resta nella sua codifica, ma Tectonic legge solo UTF-8: meglio saperlo prima di cercare l'errore. */
+function warnEncoding(path, encoding) {
+  toast(`${path} non è in UTF-8 (${encoding}). Verrà salvato nella stessa codifica, ma Tectonic legge solo UTF-8: ` +
+    'nel PDF le lettere accentate possono mancare o dare errore.', 'info', 9000);
+}
+
+function onDocChange(path, edState, { external = false } = {}) {
+  if (!external) {
+    state.dirty.add(path);
+    state.revs.set(path, (state.revs.get(path) || 0) + 1);
+  }
   if (/\.(tex|bib)$/i.test(path)) {
     state.sources.set(path, edState.doc.toString());
     scheduleIndex();
   }
-  setStatus('Modifiche non salvate…');
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(saveAll, 700);
+  if (!external) {
+    setStatus('Modifiche non salvate…');
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveAll, 700);
+  }
   if (state.settings.autoCompile) {
     clearTimeout(autoTimer);
     autoTimer = setTimeout(() => compile(), Math.max(500, state.settings.autoCompileDelay || 1500));
   }
 }
 
-async function saveAll() {
+let saving = Promise.resolve();
+
+/**
+ * Salva i file modificati, uno alla volta e nell'ordine in cui sono stati chiesti. Testo e cartella
+ * del progetto si fissano subito: mentre si scrive l'editor può passare a un altro progetto.
+ */
+function saveAll() {
   clearTimeout(saveTimer);
-  if (!state.project || !state.dirty.size) return;
-  const paths = [...state.dirty];
+  const project = state.project;
+  if (!project || !state.dirty.size) return saving;
+  const jobs = [...state.dirty].map((path) => ({ path, text: editor.getText(path) })).filter((j) => j.text != null);
   state.dirty.clear();
-  for (const p of paths) {
-    const text = editor.getText(p);
-    if (text == null) continue;
+  for (const { path } of jobs) state.writing.set(path, (state.writing.get(path) || 0) + 1);
+  saving = saving.then(() => Promise.all(jobs.map(async ({ path, text }) => {
     try {
-      await api.fs.write(p, text);
+      await api.fs.write(path, text, project.dir);
     } catch (e) {
-      state.dirty.add(p);
-      toast(`Salvataggio di ${p} non riuscito: ${errMsg(e)}`, 'error');
+      if (state.project === project) state.dirty.add(path);
+      toast(`Salvataggio di ${path} non riuscito: ${errMsg(e)}`, 'error');
     }
-  }
-  if (!state.dirty.size) setStatus('Tutte le modifiche sono salvate');
+    if (state.project !== project) return;
+    const left = state.writing.get(path) - 1;
+    if (left > 0) state.writing.set(path, left);
+    else state.writing.delete(path);
+  }))).then(() => {
+    if (state.project === project && !state.dirty.size) setStatus('Tutte le modifiche sono salvate');
+  });
+  return saving;
 }
 
-/** All'attivazione della finestra ricarica il file corrente se è cambiato su disco. */
-async function checkExternalChanges() {
-  const p = editor?.currentPath;
-  if (!p || state.dirty.has(p)) return;
-  try {
-    const disk = await api.fs.read(p);
-    if (disk !== editor.getText(p)) {
-      editor.replaceDoc(p, disk);
-      state.dirty.delete(p);
-      setStatus(`${p} ricaricato (modificato all'esterno)`);
+/**
+ * Rilegge dal disco i file cambiati fuori dall'app: quelli aperti (anche in schede non attive) e
+ * i .tex/.bib dell'indice. names: percorsi cambiati, anche cartelle; null = tutti quelli aperti.
+ * Un file con modifiche non ancora scritte non si tocca: vince quello che si sta scrivendo.
+ */
+async function syncFromDisk(names) {
+  const project = state.project;
+  if (!project) return;
+  let paths = editor.paths();
+  if (names) {
+    const indexed = allFiles().filter((p) => /\.(tex|bib)$/i.test(p));
+    paths = [...new Set([...paths, ...indexed])].filter((p) => names.some((n) => p === n || p.startsWith(n + '/')));
+  }
+  const busy = (p) => state.dirty.has(p) || state.writing.has(p);
+  let indexChanged = false;
+  for (const p of paths) {
+    if (busy(p)) continue;
+    const rev = state.revs.get(p);
+    let text;
+    try { text = await api.fs.read(p, project.dir); } catch { continue; /* file rimosso */ }
+    if (state.project !== project) return;
+    // Modificato nell'editor durante la lettura: il testo letto è già vecchio.
+    if (busy(p) || state.revs.get(p) !== rev) continue;
+    if (editor.hasDoc(p) && editor.getText(p) !== text) {
+      editor.replaceDoc(p, text);
+      if (p === editor.currentPath) setStatus(`${p} ricaricato (modificato all'esterno)`);
     }
-  } catch { /* file rimosso */ }
+    if (/\.(tex|bib)$/i.test(p) && state.sources.get(p) !== text) {
+      state.sources.set(p, text);
+      indexChanged = true;
+    }
+  }
+  if (indexChanged) scheduleIndex();
 }
 
 function parentDir(path) {
@@ -913,14 +997,20 @@ function setCompiling(on) {
 }
 
 async function compile(opts = {}) {
-  if (!state.project) return;
+  const project = state.project;
+  if (!project) return;
   clearTimeout(autoTimer);
   if (state.compiling) {
-    state.pendingCompile = true;
+    state.pendingCompile = { clean: !!(opts.clean || state.pendingCompile?.clean) };
     return;
   }
-  await saveAll();
   setCompiling(true);
+  await saveAll();
+  if (state.project !== project) {
+    setCompiling(false);
+    runPendingCompile();
+    return;
+  }
   state.rawOutput = '';
   setStatus('Compilazione in corso…');
   let res;
@@ -928,11 +1018,20 @@ async function compile(opts = {}) {
     res = await api.compile.run(opts.clean ? { clean: true } : {});
   } catch (e) {
     setCompiling(false);
-    setStatus('Errore di compilazione', 'err');
-    toast(errMsg(e), 'error');
+    if (state.project === project) {
+      setStatus('Errore di compilazione', 'err');
+      toast(errMsg(e), 'error');
+    }
+    runPendingCompile();
     return;
   }
   setCompiling(false);
+  if (state.project !== project) {
+    // Intanto si è aperto un altro progetto: questo risultato non lo riguarda.
+    if (!state.project) setStatus('Pronto');
+    runPendingCompile();
+    return;
+  }
 
   if (res.error === 'tectonic-missing') {
     const ok = await offerTectonic();
@@ -954,11 +1053,14 @@ async function compile(opts = {}) {
     const nErr = state.diagnostics.filter((d) => d.severity === 'error').length;
     const secs = ((res.durationMs || 0) / 1000).toFixed(1);
     if (res.pdf) {
+      const viewer = pdf; // cambia se si apre un altro progetto durante il caricamento
       try {
-        await pdf.load(res.pdf, { keepPosition: true });
+        await viewer.load(res.pdf, { keepPosition: true });
+        if (viewer !== pdf) return;
         state.hasPdf = true;
         $('pdf-empty').hidden = true;
       } catch (e) {
+        if (viewer !== pdf) return;
         toast('PDF non leggibile: ' + errMsg(e), 'error');
       }
     }
@@ -971,10 +1073,13 @@ async function compile(opts = {}) {
       if (!res.pdf || nErr) showLog(true, 'problems');
     }
   }
-  if (state.pendingCompile) {
-    state.pendingCompile = false;
-    compile();
-  }
+  runPendingCompile();
+}
+
+function runPendingCompile() {
+  const opts = state.pendingCompile;
+  state.pendingCompile = null;
+  if (opts) compile(opts);
 }
 
 async function offerTectonic() {
@@ -1204,7 +1309,7 @@ function escapeHtml(s) {
 async function reloadDocs(files) {
   for (const f of files || []) {
     try {
-      const text = await api.fs.read(f);
+      const text = await api.fs.read(f, state.project.dir);
       if (/\.(tex|bib)$/i.test(f)) state.sources.set(f, text);
       if (editor.hasDoc(f)) {
         editor.replaceDoc(f, text);
@@ -1314,6 +1419,7 @@ async function zoteroCite() {
     const st = await api.zotero.status();
     if (!st.running) throw new Error('Zotero non è aperto. Avvialo e riprova.');
     if (!st.betterBibtex) throw new Error('Per inserire citazioni serve il plugin Better BibTeX in Zotero.');
+    await saveAll(); // le voci si aggiungono al .bib su disco
     setStatus('Scegli i riferimenti nella finestra di Zotero…');
     const r = await api.zotero.cite();
     if (!r.keys.length) { setStatus('Nessuna citazione scelta'); return; }
@@ -1337,6 +1443,7 @@ async function zoteroLibrary() {
   });
   if (!ok) return;
   try {
+    await saveAll();
     setStatus('Importazione da Zotero…');
     const r = await api.zotero.library();
     await reloadDocs([r.bibFile]);
@@ -1363,6 +1470,7 @@ async function exportZip() {
 
 async function importZip() {
   try {
+    if (!(await leaveProject())) return;
     const p = await api.archive.importZip();
     if (p) await openProjectData(p);
   } catch (e) {
@@ -1701,7 +1809,10 @@ async function init() {
   });
 
   api.onMenu(runAction);
-  api.fs.onChanged(() => refreshTree());
+  api.fs.onChanged(async (names) => {
+    await refreshTree();
+    await syncFromDisk(names || allFiles());
+  });
   api.compile.onOutput((chunk) => {
     state.rawOutput += chunk;
     if (!$('log-raw').hidden) $('log-raw').textContent = state.rawOutput;
@@ -1711,9 +1822,13 @@ async function init() {
       $('pdf-overlay').querySelector('span').textContent = last.length > 60 ? 'Compilazione in corso…' : last;
     }
   });
-  addEventListener('focus', checkExternalChanges);
+  addEventListener('focus', () => syncFromDisk(null));
   addEventListener('beforeunload', () => { saveAll(); });
-  window.__saveAll = saveAll; // usato prima di riavviare per installare un aggiornamento
+  // Usato dal processo principale prima di chiudere o riavviare: restituisce i file non salvati.
+  window.__saveAll = async () => {
+    await saveAll();
+    return [...state.dirty];
+  };
 
   if (state.settings.lastProject) await openProjectDir(state.settings.lastProject);
   else await showWelcome();

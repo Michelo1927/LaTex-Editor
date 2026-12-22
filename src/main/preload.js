@@ -23,9 +23,11 @@ contextBridge.exposeInMainWorld('api', {
   },
   fs: {
     tree: () => invoke('fs:tree'),
-    read: (rel) => invoke('fs:read', rel),
+    // dir: cartella del progetto a cui appartiene il file (se manca, quello aperto)
+    open: (rel, dir) => invoke('fs:open', rel, dir),
+    read: (rel, dir) => invoke('fs:read', rel, dir),
     readBinary: (rel) => invoke('fs:readBinary', rel),
-    write: (rel, text) => invoke('fs:write', rel, text),
+    write: (rel, text, dir) => invoke('fs:write', rel, text, dir),
     createFile: (rel, text) => invoke('fs:createFile', rel, text),
     createFolder: (rel) => invoke('fs:createFolder', rel),
     saveImage: (relDir, name, ext, data) => invoke('fs:saveImage', relDir, name, ext, data),
