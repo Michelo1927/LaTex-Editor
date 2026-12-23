@@ -21,7 +21,7 @@ Altri comandi:
 | Comando | Cosa fa |
 |---|---|
 | `npm test` | Test dei moduli (parser del log, SyncTeX, completamento, template, viewer) |
-| `npm run test:e2e` | Prove nell'app vera (cambio progetto, salvataggi, chiusura, file esterni), con dati separati e senza Tectonic |
+| `npm run test:e2e` | Prove nell'app vera (cambio progetto, salvataggi, chiusura, finestra, file esterni), con dati separati e senza Tectonic |
 | `npm run build` | Rigenera soltanto il bundle del renderer in `dist/` |
 | `npm run dist` | Crea l'installer Windows (.exe) con electron-builder in `release/` |
 

@@ -32,7 +32,7 @@ for (const s of ['disable-renderer-backgrounding', 'disable-background-timer-thr
 }
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 BrowserWindow.prototype.show = function () {
-  this.setPosition(60, 60);
+  if (!this.isMaximized()) this.setPosition(60, 60);
   this.showInactive();
 };
 

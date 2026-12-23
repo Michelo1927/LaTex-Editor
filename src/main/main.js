@@ -1,5 +1,5 @@
 // Processo principale Electron: finestra, protocollo app://, menu, IPC.
-const { app, BrowserWindow, ipcMain, dialog, Menu, protocol, net, shell, nativeTheme, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, protocol, net, shell, nativeTheme, session, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -15,6 +15,7 @@ const search = require('./search');
 const { createHistory } = require('./history');
 const zotero = require('./zotero');
 const { createUpdater } = require('./updater');
+const { restoreWindowState, trackWindowState } = require('./windowstate');
 
 const APP_ROOT = path.resolve(__dirname, '..', '..');
 
@@ -55,7 +56,7 @@ const DEFAULT_SETTINGS = {
   recent: [],
   lastProject: null,
   projects: {}, // dir -> { mainFile, lastFile }
-  windowBounds: null,
+  windowBounds: null, // { x, y, width, height, maximized }: misure da non massimizzata
 };
 
 // Prima di installare un aggiornamento (riavvio) il renderer salva i file modificati.
@@ -768,10 +769,14 @@ function applySpellLangs() {
 
 // ---------------------------------------------------------------- finestra
 function createWindow() {
-  const b = settings.windowBounds || { width: 1440, height: 900 };
+  const restored = restoreWindowState(
+    settings.windowBounds,
+    screen.getAllDisplays().map((d) => d.workArea),
+    screen.getPrimaryDisplay().workArea,
+  );
   nativeTheme.themeSource = settings.theme === 'dark' ? 'dark' : 'light';
   win = new BrowserWindow({
-    ...b,
+    ...restored.bounds,
     minWidth: 900,
     minHeight: 560,
     autoHideMenuBar: true,
@@ -785,7 +790,12 @@ function createWindow() {
       sandbox: false,
     },
   });
-  win.once('ready-to-show', () => win.show());
+  const windowState = trackWindowState(win, restored);
+  win.once('ready-to-show', () => {
+    if (restored.maximized) win.maximize();
+    win.show();
+    windowState.opened();
+  });
   win.on('enter-full-screen', () => send('window:fullscreen', true));
   win.on('leave-full-screen', () => send('window:fullscreen', false));
   // Prima di chiudere si aspetta che i file modificati siano scritti davvero sul disco.
@@ -815,7 +825,7 @@ function createWindow() {
       }).finally(() => { closing = false; });
       return;
     }
-    settings.windowBounds = win.getBounds();
+    settings.windowBounds = windowState.current();
     try { fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2)); } catch { /* ignore */ }
   });
   // Link esterni nel browser di sistema, mai nuove finestre Electron.

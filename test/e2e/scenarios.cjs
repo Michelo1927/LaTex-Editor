@@ -161,6 +161,31 @@ module.exports = [
     },
   },
   {
+    nome: 'maximized-lost-screen',
+    chiudeDaSola: true,
+    prepara(H) {
+      const P = H.progetto('P', { 'main.tex': doc('PRINCIPALE') });
+      H.impostazioni({ lastProject: P, recent: [P], windowBounds: { x: 50000, y: 100, width: 1000, height: 600, maximized: true } });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      const { screen } = require('electron');
+      const w = H.win();
+      assert.ok(w.isMaximized(), 'la finestra deve aprirsi massimizzata');
+      uguale(screen.getDisplayMatching(w.getBounds()).id, screen.getPrimaryDisplay().id, 'schermo della finestra');
+      w.setFullScreen(true);
+      assert.ok(await H.aspetta(() => w.isFullScreen(), 3000), 'F11 deve portare a schermo intero');
+      await H.sleep(300);
+      w.close();
+    },
+    verifica(c) {
+      const b = JSON.parse(c.leggi('ud', 'settings.json')).windowBounds;
+      uguale(b.maximized, true, 'stato massimizzato salvato chiudendo da F11');
+      uguale(b.width, 1000, 'larghezza da non massimizzata salvata');
+      assert.ok(b.x < 50000, `la posizione salvata deve stare su uno schermo collegato, trovato x=${b.x}`);
+    },
+  },
+  {
     nome: 'external-background',
     prepara(H) {
       unProgetto(H,
