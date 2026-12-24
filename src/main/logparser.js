@@ -33,6 +33,53 @@ function normalizeFile(f, projectDir) {
   return s.replace(/^\.\//, '');
 }
 
+/**
+ * Riconosce i file del progetto dai nomi scritti da Tectonic, che sono quelli del sorgente:
+ * con \input{cap/uno} nel log c'è "cap/uno", senza estensione e senza virgolette per gli spazi.
+ *   resolve(nome)  percorso vero (relativo al progetto) oppure null
+ *   spaced(testo)  nome con spazi con cui inizia il testo, oppure null
+ */
+function fileResolver(files, mainFile) {
+  const byKey = new Map();
+  for (const f of files || []) byKey.set(f.toLowerCase(), f);
+  const exact = new Set(files || []);
+  const mainDir = path.posix.dirname(String(mainFile || '').replace(/\\/g, '/'));
+  const resolve = (name) => {
+    if (!name) return null;
+    const bases = mainDir && mainDir !== '.' ? [name, mainDir + '/' + name] : [name];
+    for (const b of bases) {
+      for (const cand of [b, b + '.tex']) {
+        if (exact.has(cand)) return cand;
+        const f = byKey.get(cand.toLowerCase());
+        if (f) return f;
+      }
+    }
+    return null;
+  };
+  const names = (files || [])
+    .flatMap((f) => (f.startsWith(mainDir + '/') ? [f, f.slice(mainDir.length + 1)] : [f]))
+    .flatMap((f) => (/\.tex$/i.test(f) ? [f, f.slice(0, -4)] : [f]))
+    .filter((f) => f.includes(' '))
+    .sort((a, b) => b.length - a.length);
+  const spaced = (text) => {
+    const t = text.replace(/^\.\//, '').toLowerCase();
+    const n = names.find((f) => t.startsWith(f.toLowerCase()) && /^(?:$|[\s()])/.test(t.slice(f.length)));
+    return n ? text.slice(0, n.length + text.length - t.length) : null;
+  };
+  return { resolve, spaced };
+}
+
+const BOX_RE = /^(Overfull|Underfull) \\[hv]box/;
+
+/**
+ * Paragrafo cominciato in un file incluso e finito nel file che lo include (manca la riga vuota
+ * in fondo): "at lines 900--30". Si riconosce solo se la prima riga è maggiore della seconda.
+ */
+function startsInIncluded(message) {
+  const m = /in paragraph at lines (\d+)--(\d+)/.exec(message);
+  return !!m && Number(m[1]) > Number(m[2]);
+}
+
 function normMsg(m) {
   return String(m).toLowerCase().replace(/\s+/g, ' ').replace(/[.:\s]+$/, '').trim();
 }
@@ -92,20 +139,22 @@ function looksLikeFile(tok) {
   return FILE_EXT.test(tok);
 }
 
-function updateStack(line, stack) {
+function updateStack(line, stack, isKnown, spaced, onClose) {
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
     if (ch === '(') {
       const m = /^\((?:"([^"]+)"|([^\s()]+))/.exec(line.slice(i));
-      const tok = m ? (m[1] || m[2]) : null;
-      if (tok && looksLikeFile(tok)) {
+      const long = spaced(line.slice(i + 1));
+      const tok = long || (m ? (m[1] || m[2]) : null);
+      if (tok && (long || looksLikeFile(tok) || isKnown(tok))) {
         stack.push(tok);
-        i += m[0].length - 1;
+        i += long ? long.length : m[0].length - 1;
       } else {
         stack.push(null);
       }
     } else if (ch === ')') {
-      if (stack.length) stack.pop();
+      const closed = stack.pop();
+      if (closed) onClose(closed);
     }
   }
 }
@@ -115,11 +164,18 @@ function currentFile(stack) {
   return null;
 }
 
-function parseLog(logText, projectDir) {
+function parseLog(logText, projectDir, { resolve, spaced }) {
   const lines = unwrap(logText);
   const stack = [];
   const res = [];
-  const file = () => normalizeFile(currentFile(stack), projectDir);
+  const isKnown = (tok) => !!resolve(normalizeFile(tok, projectDir));
+  const named = (tok) => {
+    const f = normalizeFile(tok, projectDir);
+    return resolve(f) || f;
+  };
+  const file = () => named(currentFile(stack));
+  let lastClosed = null; // ultimo file del progetto chiuso
+  const onClose = (tok) => { if (isKnown(tok)) lastClosed = named(tok); };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -173,19 +229,26 @@ function parseLog(logText, projectDir) {
     }
 
     // --- Over/underfull boxes -> info
-    if (/^(Overfull|Underfull) \\[hv]box/.test(line)) {
+    if (BOX_RE.test(line)) {
       const lm = /(?:at lines? |detected at line )(\d+)/.exec(line);
       res.push({
         severity: 'info',
-        file: file(),
+        file: (startsInIncluded(line) && lastClosed) || file(),
         line: lm ? parseInt(lm[1], 10) : null,
         message: line.trim(),
         raw: line,
       });
+      // Sotto c'è il testo della riga, fino a " []": le sue parentesi non sono file aperti o chiusi.
+      if (/\\hbox/.test(line)) {
+        for (let j = i + 1; j < lines.length && j <= i + 25 && lines[j].trim() !== ''; j++) {
+          i = j;
+          if (lines[j] === ' []') break;
+        }
+      }
       continue;
     }
 
-    if (!skipsStack(line)) updateStack(line, stack);
+    if (!skipsStack(line)) updateStack(line, stack, isKnown, spaced, onClose);
   }
   return res;
 }
@@ -193,6 +256,12 @@ function parseLog(logText, projectDir) {
 // -------------------------------------------------------- merge/order
 
 function sameDiag(a, b) {
+  // Stesso avviso su una riga troppo piena o vuota: per il log è un'informazione e vale la prima
+  // riga del paragrafo, per stderr è un avviso e vale l'ultima. Il messaggio le contiene entrambe.
+  if (BOX_RE.test(a.message) && BOX_RE.test(b.message)) {
+    return normMsg(a.message) === normMsg(b.message)
+      && (!a.file || !b.file || a.file === b.file || startsInIncluded(a.message));
+  }
   if (a.severity !== b.severity) return false;
   const ma = normMsg(a.message);
   const mb = normMsg(b.message);
@@ -203,19 +272,26 @@ function sameDiag(a, b) {
   return true;
 }
 
-function parseDiagnostics({ log, stderr, projectDir } = {}) {
+/**
+ * @param {object} o
+ * @param {string[]} [o.files] file del progetto (percorsi relativi con /), per completare i nomi
+ * @param {string} [o.mainFile] file principale: i nomi negli \\input sono relativi alla sua cartella
+ */
+function parseDiagnostics({ log, stderr, projectDir, files, mainFile } = {}) {
+  const known = fileResolver(files, mainFile);
   const all = [];
   const add = (d) => {
     const dup = all.find((x) => sameDiag(x, d));
     if (dup) {
       if (dup.file == null && d.file != null) dup.file = d.file;
       if (dup.line == null && d.line != null) dup.line = d.line;
+      if (dup.severity === 'info') dup.severity = d.severity;
       return;
     }
     all.push(d);
   };
-  for (const d of parseLog(log, projectDir)) add(d);
-  for (const d of parseStderr(stderr, projectDir)) add(d);
+  for (const d of parseLog(log, projectDir, known)) add(d);
+  for (const d of parseStderr(stderr, projectDir)) add({ ...d, file: known.resolve(d.file) || d.file });
 
   const rank = { error: 0, warning: 1, info: 2 };
   return all
@@ -224,4 +300,23 @@ function parseDiagnostics({ log, stderr, projectDir } = {}) {
     .map((x) => x.d);
 }
 
-module.exports = { parseDiagnostics };
+/**
+ * Un avviso di un pacchetto (inputenc.sty) non ha una riga nel progetto: indica in d.source dove
+ * il file principale carica quel pacchetto, se lo carica direttamente.
+ */
+function locatePackages(diagnostics, { files, mainFile, mainText }) {
+  const loaded = new Map(); // nome -> riga
+  const text = String(mainText || '').replace(/(^|[^\\])%.*$/gm, '$1');
+  for (const m of text.matchAll(/\\(?:usepackage|RequirePackage|documentclass)\s*(?:\[[^\]]*\]\s*)?\{([^}]*)\}/g)) {
+    const line = text.slice(0, m.index).split('\n').length;
+    for (const name of m[1].split(',')) if (!loaded.has(name.trim())) loaded.set(name.trim(), line);
+  }
+  const own = new Set(files || []);
+  return diagnostics.map((d) => {
+    const pkg = !own.has(d.file) && /^([^/]+)\.(?:sty|cls)$/.exec(d.file || '');
+    const line = pkg && loaded.get(pkg[1]);
+    return line ? { ...d, source: { file: mainFile, line } } : d;
+  });
+}
+
+module.exports = { parseDiagnostics, locatePackages };

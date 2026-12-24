@@ -163,6 +163,14 @@ function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   $('btn-theme').textContent = theme === 'dark' ? '☀' : '☾';
   editor?.setTheme(theme === 'dark');
+  applyPdfDark();
+}
+
+/** Il PDF è scuro solo con il tema scuro e la spunta «PDF scuro» attiva. */
+function applyPdfDark() {
+  const { theme, pdfDark } = state.settings;
+  $('pdf-dark').checked = !!pdfDark;
+  pdf?.setDarkMode(theme === 'dark' && !!pdfDark);
 }
 
 function toggleTheme() {
@@ -177,6 +185,12 @@ function applyLayout() {
   $('sidebar').style.width = (l.sidebar || 240) + 'px';
   $('pdf-pane').style.width = Math.round((l.pdf || 0.45) * 100) + '%';
   $('log-panel').style.height = (l.log || 220) + 'px';
+}
+
+/** Allinea l'inizio della barra di stato alla colonna del sorgente (dopo la barra laterale). */
+function applyStatusInset() {
+  const side = $('sidebar').getBoundingClientRect().width; // 0 se nascosta
+  $('statusbar').style.paddingLeft = (side ? side + $('resizer-left').offsetWidth : 0) + 8 + 'px';
 }
 
 function saveLayout() {
@@ -229,8 +243,7 @@ function createPdfViewer() {
   if (pdf) pdf.destroy();
   $('pdf-container').replaceChildren();
   pdf = new PdfViewer($('pdf-container'), { workerSrc: 'app://bundle/dist/pdf.worker.mjs' });
-  pdf.setDarkMode(!!state.settings.pdfDark);
-  $('pdf-dark').classList.toggle('active', !!state.settings.pdfDark);
+  applyPdfDark();
   pdf.onStatus(({ page, pageCount, scale }) => {
     $('pdf-scale').textContent = Math.round(scale * 100) + '%';
     $('pdf-page').textContent = pageCount ? `${page} / ${pageCount}` : '';
@@ -996,6 +1009,15 @@ function setCompiling(on) {
   $('pdf-overlay').hidden = !on;
 }
 
+/** «Compila mentre scrivi»: spunta nel menu ed etichetta sul tasto Compila. */
+function setAutoCompile(on, { save = true } = {}) {
+  state.settings.autoCompile = on;
+  $('menu-auto').setAttribute('aria-checked', String(on));
+  $('compile-auto').hidden = !on;
+  if (!on) clearTimeout(autoTimer);
+  if (save) api.settings.set({ autoCompile: on });
+}
+
 async function compile(opts = {}) {
   const project = state.project;
   if (!project) return;
@@ -1130,7 +1152,16 @@ function showLog(show, tab) {
   const visible = show ?? panel.hidden;
   panel.hidden = !visible;
   $('resizer-log').hidden = !visible;
+  $('btn-log').setAttribute('aria-expanded', String(visible));
   if (tab) selectLogTab(tab);
+}
+
+/** Apre o chiude il log su richiesta. Nella vista «PDF» il pannello non si vedrebbe: passa a «Entrambi». */
+function toggleLog() {
+  if (state.settings.layoutMode === 'pdf') {
+    setLayout('split');
+    showLog(true);
+  } else showLog();
 }
 
 function selectLogTab(tab) {
@@ -1175,12 +1206,15 @@ function renderLog() {
 }
 
 async function goToDiagnostic(d) {
-  if (!d.file || !fileExists(d.file)) {
-    if (d.line && editor.currentPath === state.project?.mainFile) editor.goToLine(d.line);
+  // Per gli avvisi dei pacchetti d.source è la riga del progetto che carica il pacchetto.
+  const { file, line } = d.source || { file: d.file || state.project?.mainFile, line: d.line };
+  if (!file || (!d.file && !line)) return;
+  if (!fileExists(file)) {
+    toast(`L'avviso riguarda ${file}, che non è un file del progetto`, 'info');
     return;
   }
-  if (editor.currentPath !== d.file) await openFile(d.file);
-  if (d.line) editor.goToLine(d.line);
+  if (editor.currentPath !== file) await openFile(file);
+  if (line) editor.goToLine(line);
 }
 
 function applyDiagnosticsToEditor() {
@@ -1521,6 +1555,8 @@ async function openSettings() {
     <h4>Editor</h4>
     <label for="set-theme">Tema</label>
     <select id="set-theme">${sel(s.theme, [['light', 'Chiaro'], ['dark', 'Scuro']])}</select>
+    <label for="set-pdfdark">PDF scuro</label>
+    <label class="toggle"><input id="set-pdfdark" type="checkbox" ${s.pdfDark ? 'checked' : ''}/> <span>Con il tema scuro, scurisci anche il PDF (le immagini restano come sono)</span></label>
     <label for="set-size">Dimensione del testo</label>
     <input id="set-size" type="number" min="10" max="28" value="${s.fontSize || 14}" />
     <label for="set-font">Carattere</label>
@@ -1563,6 +1599,7 @@ async function openSettings() {
   const num = (id, def) => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : def; };
   const next = {
     theme: $('set-theme').value,
+    pdfDark: $('set-pdfdark').checked,
     fontSize: Math.round(num('set-size', 14)),
     editorFont: $('set-font').value.trim(),
     lineHeight: num('set-lh', 1.55),
@@ -1578,7 +1615,7 @@ async function openSettings() {
   await api.settings.set(next);
   applyTheme(next.theme);
   applyEditorSettings();
-  $('chk-auto').checked = next.autoCompile;
+  setAutoCompile(next.autoCompile, { save: false });
   toast('Impostazioni salvate', 'ok');
 }
 
@@ -1630,7 +1667,8 @@ const actions = {
   'cancel-compile': () => api.compile.cancel(),
   'compile-clean': () => compile({ clean: true }),
   'sync-forward': () => syncForward(),
-  'toggle-log': () => showLog(),
+  'toggle-log': toggleLog,
+  'toggle-auto': () => setAutoCompile(!state.settings.autoCompile),
   'toggle-theme': toggleTheme,
   'pdf-zoom-in': () => pdf.zoomIn(),
   'pdf-zoom-out': () => pdf.zoomOut(),
@@ -1752,12 +1790,9 @@ async function init() {
 
   // toolbar
   $('btn-compile').onclick = () => (state.compiling ? api.compile.cancel() : compile());
-  $('chk-auto').checked = !!state.settings.autoCompile;
-  $('chk-auto').onchange = (e) => {
-    state.settings.autoCompile = e.target.checked;
-    api.settings.set({ autoCompile: e.target.checked });
-  };
-  $('btn-log').onclick = () => showLog();
+  setAutoCompile(!!state.settings.autoCompile, { save: false });
+  $('btn-log').onclick = toggleLog;
+  new ResizeObserver(applyStatusInset).observe($('sidebar'));
   $('btn-log-close').onclick = () => showLog(false);
   for (const b of document.querySelectorAll('.log-tabs button[data-tab]')) b.onclick = () => selectLogTab(b.dataset.tab);
   $('btn-theme').onclick = toggleTheme;
@@ -1772,26 +1807,37 @@ async function init() {
   $('pdf-zoom-out').onclick = () => pdf.zoomOut();
   $('pdf-fit-width').onclick = () => pdf.fitWidth();
   $('pdf-fit-page').onclick = () => pdf.fitPage();
-  $('pdf-dark').onclick = () => {
-    state.settings.pdfDark = !state.settings.pdfDark;
-    pdf.setDarkMode(state.settings.pdfDark);
-    $('pdf-dark').classList.toggle('active', state.settings.pdfDark);
+  $('pdf-dark').onchange = () => {
+    state.settings.pdfDark = $('pdf-dark').checked;
+    applyPdfDark();
     api.settings.set({ pdfDark: state.settings.pdfDark });
   };
 
-  // menu progetto
-  const pm = $('project-menu');
-  $('btn-project-menu').onclick = (e) => { e.stopPropagation(); pm.hidden = !pm.hidden; };
+  // menu a tendina della barra: progetto e compilazione
+  const menus = [['btn-project-menu', 'project-menu'], ['btn-compile-menu', 'compile-menu']].map(([b, m]) => [$(b), $(m)]);
+  const openMenu = (which) => {
+    for (const [btn, menu] of menus) {
+      menu.hidden = menu !== which;
+      btn.setAttribute('aria-expanded', String(!menu.hidden));
+    }
+  };
+  for (const [btn, menu] of menus) {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      $('context-menu').hidden = true;
+      openMenu(menu.hidden ? menu : null);
+    };
+    menu.onclick = (e) => {
+      const a = e.target.closest('button')?.dataset.action;
+      openMenu(null);
+      if (a) runAction(a);
+    };
+  }
   // Su macOS il menu è nella barra in alto dello schermo: il suggerimento su Alt non serve.
   if (navigator.platform.startsWith('Mac')) $('menu-alt-hint').hidden = true;
-  pm.onclick = (e) => {
-    const a = e.target.closest('button')?.dataset.action;
-    pm.hidden = true;
-    if (a) runAction(a);
-  };
-  document.addEventListener('click', () => { pm.hidden = true; $('context-menu').hidden = true; });
+  document.addEventListener('click', () => { openMenu(null); $('context-menu').hidden = true; });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { pm.hidden = true; $('context-menu').hidden = true; }
+    if (e.key === 'Escape') { openMenu(null); $('context-menu').hidden = true; }
   });
 
   // drag & drop di file esterni sulla finestra → importa nella radice

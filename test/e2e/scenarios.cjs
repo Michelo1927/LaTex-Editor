@@ -282,6 +282,133 @@ module.exports = [
     },
   },
   {
+    // Barra in alto (vista al centro, Compila con il menu) e tasto Log nella barra di stato.
+    nome: 'toolbar',
+    prepara(H) { unProgetto(H, { 'main.tex': doc('\\comandoinesistente') }); },
+    async esegui(H) {
+      await H.pronto('P', 'comandoinesistente');
+      const clic = (id) => H.js(`document.getElementById('${id}').click()`);
+      const stato = () => H.js(`(() => {
+        const r = (id) => document.getElementById(id).getBoundingClientRect();
+        const seg = r('layout-seg');
+        return {
+          centro: Math.abs((seg.left + seg.right) / 2 - innerWidth / 2) <= 1,
+          logSottoEditor: Math.abs(r('btn-log').left - r('editor-pane').left) <= 12,
+          log: document.getElementById('log-panel').getClientRects().length > 0,
+          menu: !document.getElementById('compile-menu').hidden,
+          auto: !document.getElementById('compile-auto').hidden,
+          spunta: document.getElementById('menu-auto').getAttribute('aria-checked'),
+          errori: document.getElementById('badge-errors').textContent };
+      })()`);
+      const base = { centro: true, logSottoEditor: true, log: true, menu: false, auto: false, spunta: 'false', errori: '1' };
+      assert.deepEqual(await stato(), base, 'dopo una compilazione con errori');
+      await clic('btn-log');
+      assert.deepEqual(await stato(), { ...base, log: false }, 'log chiuso dal tasto');
+
+      await clic('btn-compile-menu');
+      assert.equal((await stato()).menu, true, 'menu di Compila aperto');
+      await clic('btn-project-menu');
+      assert.equal((await stato()).menu, false, 'un menu alla volta');
+      await clic('btn-compile-menu');
+      await clic('menu-auto');
+      assert.deepEqual(await stato(), { ...base, log: false, auto: true, spunta: 'true' }, 'compilazione automatica attiva');
+      await H.aspetta(() => JSON.parse(H.leggi('ud', 'settings.json')).autoCompile === true, 3000);
+      uguale(JSON.parse(H.leggi('ud', 'settings.json')).autoCompile, true, 'scelta ricordata');
+      await clic('menu-auto');
+      assert.equal((await stato()).auto, false, 'compilazione automatica spenta');
+
+      const prima = H.compilazioni.length;
+      await H.js(`document.querySelector('#compile-menu [data-action="compile-clean"]').click()`);
+      assert.ok(await H.aspetta(() => H.compilazioni.length === prima + 1, 3000), 'ricompila da zero');
+      await H.attendi(`!document.getElementById('btn-compile').classList.contains('running')`, 'fine compilazione');
+
+      await clic('btn-log');
+      await H.js(`document.querySelector('[data-layout="pdf"]').click()`);
+      assert.equal((await stato()).log, false, 'nella vista PDF il pannello è nascosto');
+      await clic('btn-log');
+      assert.deepEqual(await stato(), base, 'Log dalla vista PDF passa a Entrambi e si apre');
+      await clic('btn-sidebar');
+      await H.sleep(200);
+      assert.deepEqual(await stato(), base, 'allineato anche senza barra laterale');
+    },
+  },
+  {
+    // Un clic su un avviso apre il file giusto alla riga giusta, anche se Tectonic lo chiama senza .tex.
+    nome: 'log-click',
+    prepara(H) {
+      unProgetto(H, {
+        'main.tex': '\\documentclass{article}\n\\usepackage[utf8]{inputenc}\n\\begin{document}\n\\input{unico}\n\\end{document}\n',
+        'unico.tex': Array.from({ length: 80 }, (_, i) => 'riga ' + (i + 1)).join('\n'),
+        'avvisi-finti.txt': 'warning: unico:60: Overfull \\hbox (3.9pt too wide) in paragraph at lines 60--60\n'
+          + 'warning: inputenc.sty: inputenc package ignored\nwarning: inputenc.sty:9: inputenc package ignored\nwarning: shellesc.sty:3: Shell escape disabled\n',
+      });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'documentclass');
+      await H.js(`document.getElementById('btn-log').click()`);
+      const clicca = async (testo) => {
+        await H.js(`[...document.querySelectorAll('#log-problems .diag')].find(r => r.textContent.includes(${JSON.stringify(testo)})).click()`);
+        await H.sleep(400);
+        return [await H.js(`document.querySelector('.file-tab.active').dataset.path`), await H.riga()];
+      };
+      assert.deepEqual(await clicca('Overfull'), ['unico.tex', 60], 'avviso in un file incluso');
+      assert.deepEqual(await clicca('shellesc'), ['unico.tex', 60], 'pacchetto non caricato dal progetto: resta dov\'è');
+      assert.ok(await H.js(`document.getElementById('toasts').textContent.includes('shellesc.sty')`), 'spiega perché');
+      assert.deepEqual(await clicca('inputenc.sty:9'), ['main.tex', 2], 'pacchetto: riga che lo carica');
+    },
+  },
+  {
+    // PDF scuro: solo con il tema scuro e la spunta, e senza toccare i colori delle immagini.
+    nome: 'dark-pdf',
+    prepara(H) { unProgetto(H, { 'main.tex': doc('\\includegraphics{foto}') }); },
+    async esegui(H) {
+      await H.pronto('P', 'includegraphics');
+      await H.attendi(`!!document.querySelector('.pdf-page canvas')`, 'pagina disegnata');
+      const stato = () => H.js(`({
+        spunta: document.getElementById('pdf-dark-toggle').getClientRects().length > 0,
+        scuro: document.getElementById('pdf-container').classList.contains('pdf-dark'),
+        copie: document.querySelectorAll('.pdf-images').length })`);
+      /** Colore sullo schermo in un punto della pagina (coordinate PDF). */
+      const colori = async (punti) => {
+        await H.sleep(300);
+        const p = await H.js(`(() => { const r = document.querySelector('.pdf-page').getBoundingClientRect();
+          return { x: r.left, y: r.top, s: r.width / 600, w: innerWidth }; })()`);
+        const foto = await H.win().webContents.capturePage();
+        const { width } = foto.getSize();
+        const bmp = foto.toBitmap(); // BGRA
+        const k = width / p.w;
+        return punti.map(([x, y]) => {
+          const i = (Math.round((p.y + (800 - y) * p.s) * k) * width + Math.round((p.x + x * p.s) * k)) * 4;
+          return [bmp[i + 2], bmp[i + 1], bmp[i]];
+        });
+      };
+      const vicino = (c, atteso, cosa) => assert.ok(c.every((v, i) => Math.abs(v - atteso[i]) <= 8), `${cosa}: atteso ${atteso}, trovato ${c}`);
+      const punti = [[100, 690], [280, 530], [380, 530], [100, 390], [300, 390], [70, 220], [200, 220], [325, 225], [500, 700]];
+
+      assert.deepEqual(await stato(), { spunta: false, scuro: false, copie: 0 }, 'tema chiaro');
+      await H.js(`document.getElementById('btn-theme').click()`);
+      assert.deepEqual(await stato(), { spunta: true, scuro: false, copie: 0 }, 'tema scuro senza spunta');
+      vicino((await colori(punti))[8], [255, 255, 255], 'pagina ancora chiara');
+
+      await H.js(`document.getElementById('pdf-dark').click()`);
+      assert.deepEqual(await stato(), { spunta: true, scuro: true, copie: 1 }, 'spunta attiva');
+      const c = await colori(punti);
+      const arancione = [230, 115, 0]; // attenuato del 10%
+      ['normale', 'ripetuta 3', 'ripetuta 4'].forEach((n, i) => vicino(c[i], arancione, 'immagine ' + n));
+      vicino(c[3], [230, 172, 115], 'immagine semitrasparente nel gruppo');
+      vicino(c[4], arancione, 'immagine ruotata');
+      vicino(c[5], arancione, 'immagine ritagliata');
+      vicino(c[6], [25, 25, 25], 'fuori dal ritaglio');
+      vicino(c[7], [230, 230, 230], 'maschera nera, adattata come il testo');
+      vicino(c[8], [25, 25, 25], 'sfondo della pagina');
+
+      await H.aspetta(() => JSON.parse(H.leggi('ud', 'settings.json')).pdfDark === true, 3000);
+      uguale(JSON.parse(H.leggi('ud', 'settings.json')).pdfDark, true, 'scelta ricordata');
+      await H.js(`document.getElementById('btn-theme').click()`);
+      assert.deepEqual(await stato(), { spunta: false, scuro: false, copie: 0 }, 'di nuovo tema chiaro');
+    },
+  },
+  {
     nome: 'wrong-pdf',
     prepara(H) {
       const A = H.progetto('progettoA', { 'main.tex': doc('TESTO DI A') });

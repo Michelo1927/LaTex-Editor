@@ -7,7 +7,7 @@ const { pathToFileURL } = require('url');
 
 const project = require('./project');
 const tectonic = require('./tectonic');
-const { parseDiagnostics } = require('./logparser');
+const { parseDiagnostics, locatePackages } = require('./logparser');
 const synctex = require('./synctex');
 const { templates } = require('./templates');
 const archive = require('./archive');
@@ -51,7 +51,7 @@ const DEFAULT_SETTINGS = {
   zoteroUrl: 'http://127.0.0.1:23119',
   tectonicPath: '',
   autoUpdate: true, // controlla gli aggiornamenti all'avvio e ogni 6 ore
-  pdfDark: false,
+  pdfDark: false, // vale solo con il tema scuro
   layout: { sidebar: 240, pdf: 0.45, log: 220 },
   recent: [],
   lastProject: null,
@@ -492,7 +492,12 @@ function registerIpc() {
     }
     let diagnostics = [];
     try {
-      diagnostics = tidyDiagnostics(parseDiagnostics({ log, stderr: res.stderr || '', projectDir: p.dir }));
+      const files = project.flattenFiles(await project.listTree(p.dir));
+      const mainText = await project.readText(p.dir, p.mainFile).catch(() => '');
+      diagnostics = tidyDiagnostics(parseDiagnostics({
+        log, stderr: res.stderr || '', projectDir: p.dir, files, mainFile: p.mainFile,
+      }));
+      diagnostics = locatePackages(diagnostics, { files, mainFile: p.mainFile, mainText });
     } catch (e) {
       console.error('Errore nel parser del log:', e);
     }

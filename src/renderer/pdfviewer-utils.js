@@ -235,3 +235,98 @@ export function nearestRect(rects, x, y) {
   }
   return best;
 }
+
+// ---- immagini della pagina ----
+
+const mul = (m, n) => [
+  m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1],
+  m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
+  m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5],
+];
+// Angoli del rettangolo [x0,y0,x1,y1] trasformati da m, e riquadro che contiene dei punti.
+const corners = (m, [x0, y0, x1, y1]) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+  .flatMap(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
+const bounds = (q) => [
+  Math.min(q[0], q[2], q[4], q[6]), Math.min(q[1], q[3], q[5], q[7]),
+  Math.max(q[0], q[2], q[4], q[6]), Math.max(q[1], q[3], q[5], q[7]),
+];
+const intersect = (a, b) => [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
+
+/**
+ * Dove sono le immagini (foto, grafici PNG…) in una pagina, dalla lista dei comandi di pdf.js.
+ * `recordImages` di pdf.js non basta: salta le immagini ripetute e sbaglia posizione dentro i
+ * gruppi di trasparenza. Le maschere a un colore (paintImageMask*) contano come testo.
+ * @param {{fnArray:number[], argsArray:any[]}} ops lista dei comandi
+ * @param {object} OPS codici dei comandi (pdfjsLib.OPS)
+ * @param {{transform:number[], width:number, height:number}} viewport
+ * @returns {{quad:number[], box:number[]}[]} quadrilatero dell'immagine e parte visibile
+ *   (riquadro già ritagliato), in frazioni della pagina con origine in alto a sinistra
+ */
+export function imageRegions({ fnArray, argsArray }, OPS, { transform, width, height }) {
+  const base = mul([1 / width, 0, 0, 1 / height, 0, 0], transform);
+  const out = [];
+  const stack = [];
+  let ctm = base;
+  let clip = [0, 0, 1, 1];
+  let pendingClip = false;
+  let smask = 0; // dentro la definizione di una maschera di trasparenza: non si vede
+  const save = () => stack.push({ ctm, clip });
+  const restore = () => { if (stack.length) ({ ctm, clip } = stack.pop()); };
+  const clipTo = (m, rect) => { clip = intersect(clip, bounds(corners(m, rect))); };
+  const add = (m) => {
+    if (smask) return;
+    const quad = corners(m, [0, 0, 1, 1]);
+    const box = intersect(clip, bounds(quad));
+    if (box[2] > box[0] && box[3] > box[1]) out.push({ quad, box });
+  };
+  const groups = [];
+  for (let i = 0; i < fnArray.length; i++) {
+    const a = argsArray[i];
+    switch (fnArray[i]) {
+      case OPS.save: save(); break;
+      case OPS.restore: restore(); break;
+      case OPS.transform: ctm = mul(ctm, a); break;
+      case OPS.clip:
+      case OPS.eoClip: pendingClip = true; break;
+      case OPS.constructPath:
+        if (pendingClip && a[2]) clipTo(ctm, a[2]);
+        pendingClip = false;
+        break;
+      case OPS.paintFormXObjectBegin:
+        save();
+        if (a[0]) ctm = mul(ctm, a[0]);
+        if (a[1]) clipTo(ctm, a[1]);
+        break;
+      case OPS.paintFormXObjectEnd: restore(); break;
+      case OPS.beginGroup: {
+        const g = a[0];
+        save();
+        groups.push(!!g.smask);
+        if (g.smask) smask++;
+        // La matrice del gruppo la applica il paintFormXObjectBegin che segue.
+        if (g.bbox) clipTo(g.matrix ? mul(ctm, g.matrix) : ctm, g.bbox);
+        break;
+      }
+      case OPS.endGroup:
+        if (groups.pop()) smask--;
+        restore();
+        break;
+      case OPS.beginAnnotation: // [id, rect, transform, matrix, …]: riparte dalla pagina
+        save();
+        clip = [0, 0, 1, 1];
+        ctm = mul(mul(base, a[2]), a[3]);
+        break;
+      case OPS.endAnnotation: restore(); break;
+      case OPS.paintImageXObject:
+      case OPS.paintInlineImageXObject: add(ctm); break;
+      case OPS.paintImageXObjectRepeat: // [id, scaleX, scaleY, [x, y, x, y, …]]
+        for (let k = 0; k < a[3].length; k += 2) add(mul(ctm, [a[1], 0, 0, a[2], a[3][k], a[3][k + 1]]));
+        break;
+      case OPS.paintInlineImageXObjectGroup:
+        for (const e of a[1]) add(mul(ctm, e.transform));
+        break;
+      default:
+    }
+  }
+  return out;
+}

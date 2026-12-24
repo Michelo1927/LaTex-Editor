@@ -105,3 +105,51 @@ test('nearestRect: dal margine sceglie la riga alla stessa altezza', async () =>
   assert.equal(nearestRect(rects, 300, 400), 2); // sotto il testo: l'ultima riga
   assert.equal(nearestRect([], 0, 0), -1);
 });
+
+// Le immagini vanno trovate tutte e al posto giusto: nel PDF scuro sono le uniche a non cambiare.
+test('imageRegions trova immagini normali, ripetute, in gruppi, ruotate e ritagliate', async () => {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { imageRegions } = await import('../src/renderer/pdfviewer-utils.js');
+  const { pdfConImmagini } = (await import('./e2e/util.cjs')).default;
+  const task = pdfjs.getDocument({ data: new Uint8Array(pdfConImmagini()), verbosity: 0 });
+  const page = await (await task.promise).getPage(1);
+  const ops = await page.getOperatorList();
+  // controllo del controllo: il PDF contiene davvero i casi difficili
+  assert.ok(ops.fnArray.includes(pdfjs.OPS.beginGroup), 'gruppo di trasparenza');
+  for (const scale of [1, 2.5]) {
+    const regions = imageRegions(ops, pdfjs.OPS, page.getViewport({ scale }));
+    // riquadri in coordinate PDF [x0, y0, x1, y1]
+    const boxes = regions.map(({ box: [a, b, c, d] }) => [a * 600, 800 - d * 800, c * 600, 800 - b * 800].map(Math.round));
+    assert.deepEqual(boxes, [
+      [50, 650, 150, 730],
+      [50, 500, 110, 560], [150, 500, 210, 560], [250, 500, 310, 560], [350, 500, 410, 560],
+      [50, 350, 150, 430],
+      [240, 330, 360, 450],
+      [50, 200, 90, 240],
+    ]);
+  }
+  await task.destroy();
+});
+
+// Durante il disegno pdf.js raggruppa le immagini ripetute (getOperatorList invece no).
+test('imageRegions: comandi raggruppati e maschere di trasparenza', async () => {
+  const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const { imageRegions } = await import('../src/renderer/pdfviewer-utils.js');
+  const viewport = { transform: [1, 0, 0, -1, 0, 100], width: 100, height: 100 };
+  const run = (...ops) => imageRegions({ fnArray: ops.map((o) => o[0]), argsArray: ops.map((o) => o[1] ?? null) }, OPS, viewport)
+    .map(({ box }) => box.map((v) => Math.round(v * 100)));
+  assert.deepEqual(
+    run([OPS.save], [OPS.transform, [2, 0, 0, 2, 0, 0]], [OPS.paintImageXObjectRepeat, ['a', 5, 10, [0, 0, 20, 10]]], [OPS.restore]),
+    [[0, 80, 10, 100], [40, 60, 50, 80]],
+  );
+  assert.deepEqual(
+    run([OPS.paintInlineImageXObjectGroup, [{}, [{ transform: [10, 0, 0, 10, 30, 0] }]]]),
+    [[30, 90, 40, 100]],
+  );
+  // l'immagine dentro la definizione di una maschera non si vede; quella dopo sì
+  assert.deepEqual(
+    run([OPS.beginGroup, [{ smask: {} }]], [OPS.paintImageXObject, ['m', 1, 1]], [OPS.endGroup, [{}]],
+      [OPS.transform, [50, 0, 0, 50, 0, 0]], [OPS.paintImageXObject, ['a', 1, 1]]),
+    [[0, 50, 50, 100]],
+  );
+});

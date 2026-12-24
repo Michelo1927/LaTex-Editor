@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { parseDiagnostics } = require('../src/main/logparser');
+const { parseDiagnostics, locatePackages } = require('../src/main/logparser');
 
 const projectDir = 'D:\\proj\\thesis';
 
@@ -167,4 +167,59 @@ test('parentheses in plain text do not corrupt the file stack', () => {
 test('empty input gives empty list', () => {
   assert.deepStrictEqual(parseDiagnostics({ log: '', stderr: '', projectDir }), []);
   assert.deepStrictEqual(parseDiagnostics({}), []);
+});
+
+// Tectonic scrive i nomi come nel sorgente: \input{unico} -> "(unico", \input{cap due/uno} -> "(cap due/uno".
+const FILES = ['main.tex', 'unico.tex', 'cap due/uno.tex', 'mio testo.tex', 'mio.tex'];
+const parseFiles = (log, stderr = '') => parseDiagnostics({ log: log.join('\n'), stderr, projectDir, files: FILES, mainFile: 'main.tex' })
+  .map(({ severity, file, line }) => [severity, file, line]);
+
+test('file inclusi senza estensione: file giusto e nessun doppione fra log e stderr', () => {
+  const log = [
+    '(main.tex (inputenc.sty', ')', '[2] (unico [71]',
+    'Overfull \\hbox (3.9pt too wide) in paragraph at lines 589--589', '[]|\\T1/lmr/m/n/10 testo (aperta,', ' []', '',
+    'Underfull \\hbox (badness 10000) in paragraph at lines 1019--1020', '[]\\T1/lmtt/m/n/10 printf("a)")))', ' []', '',
+    'LaTeX Warning: Reference `x\' on page 1 undefined on input line 1100.', '',
+    ')', 'LaTeX Warning: Reference `y\' on page 2 undefined on input line 12.', '', ')',
+  ];
+  const stderr = [
+    'warning: unico:589: Overfull \\hbox (3.9pt too wide) in paragraph at lines 589--589',
+    'warning: unico:1020: Underfull \\hbox (badness 10000) in paragraph at lines 1019--1020',
+  ].join('\n');
+  assert.deepStrictEqual(parseFiles(log, stderr), [
+    ['warning', 'unico.tex', 589], ['warning', 'unico.tex', 1019], ['warning', 'unico.tex', 1100], ['warning', 'main.tex', 12],
+  ]);
+});
+
+test('file inclusi con spazi nel nome', () => {
+  const box = (n) => [`Overfull \\hbox (1.0pt too wide) in paragraph at lines ${n}--${n}`, '[]x', ' []', ''];
+  assert.deepStrictEqual(
+    parseFiles(['(main.tex (cap due/uno', ...box(3), ') (mio testo.tex', ...box(5), ') (mio', ...box(7), '))'])
+      .map((d) => d[1]),
+    ['cap due/uno.tex', 'mio testo.tex', 'mio.tex'],
+  );
+});
+
+test('paragrafo che finisce insieme al file incluso: conta dove comincia', () => {
+  const msg = 'Overfull \\hbox (9.0pt too wide) in paragraph at lines 900--30';
+  assert.deepStrictEqual(
+    parseFiles(['(main.tex (unico [3]', ')', msg, '[]x', ' []', '', ')'], 'warning: main.tex:30: ' + msg),
+    [['warning', 'unico.tex', 900]],
+  );
+});
+
+test('file principale in una sottocartella: i nomi sono relativi alla sua', () => {
+  const d = parseDiagnostics({
+    log: '', stderr: 'warning: cap/uno:4: Prova', projectDir, files: ['tesi/main.tex', 'tesi/cap/uno.tex'], mainFile: 'tesi/main.tex',
+  });
+  assert.strictEqual(d[0].file, 'tesi/cap/uno.tex');
+});
+
+test('avvisi dei pacchetti: riga del file principale che li carica', () => {
+  const mainText = '\\documentclass{article}\n% \\usepackage{inputenc}\n\\usepackage[utf8]{inputenc}\n\\usepackage{a, tikz}\n';
+  const src = (file) => locatePackages([{ file, line: 73 }], { files: FILES, mainFile: 'main.tex', mainText })[0].source;
+  assert.deepStrictEqual(src('inputenc.sty'), { file: 'main.tex', line: 3 });
+  assert.deepStrictEqual(src('tikz.sty'), { file: 'main.tex', line: 4 });
+  assert.strictEqual(src('shellesc.sty'), undefined);
+  assert.strictEqual(src('unico.tex'), undefined);
 });

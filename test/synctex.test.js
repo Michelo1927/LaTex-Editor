@@ -125,6 +125,28 @@ test('inverse search ignores empty Tectonic inputs', () => {
   assert.strictEqual(r.line, 16);
 });
 
+// Regressione: un file aperto dopo la prima pagina (\include) è dichiarato con "Input:"
+// dentro il contenuto; ignorandolo, il doppio clic portava alla riga di \include nel main.
+test('files declared after Content are known to both searches', () => {
+  const { parseSynctex } = require('../src/main/synctex.js');
+  const base = path.resolve('proj');
+  const text = [
+    'SyncTeX Version:1', 'Input:1:main.tex', 'Output:pdf', 'Magnification:1000', 'Unit:1',
+    'X Offset:0', 'Y Offset:0', 'Content:',
+    '{1', `(1,5:${sp(72)},${sp(100)}:${sp(450)},${sp(10)},${sp(3)}`, `g1,5:${sp(80)},${sp(100)}`, ')', '}1',
+    'Input:17:cap/due.tex',
+    '{2', `[1,15:${sp(72)},${sp(700)}:${sp(450)},${sp(650)},0`,
+    `(1,15:${sp(72)},${sp(200)}:${sp(450)},${sp(10)},${sp(3)}`,
+    `g17,9:${sp(120)},${sp(200)}`, `g1,15:${sp(522)},${sp(200)}`, ')', ']', '}2', '',
+  ].join('\n');
+  const data = parseSynctex(text, base);
+  const due = path.join(base, 'cap', 'due.tex');
+  const inv = inverseSearch(data, { page: 2, x: 100, y: 197 });
+  assert.strictEqual(inv.file, due.replace(/\\/g, '/'));
+  assert.strictEqual(inv.line, 9);
+  assert.strictEqual(forwardSearch(data, { file: due, line: 9 }).page, 2);
+});
+
 test('refineWithWord finds the clicked word near the suggested line', () => {
   const { refineWithWord } = require('../src/main/synctex.js');
   const lines = ['\\section{Intro}', 'testo con astronave', 'apposta per verificare', '% astronave nel commento', 'fine'];

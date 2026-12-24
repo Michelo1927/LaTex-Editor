@@ -2,6 +2,7 @@
   --accent: #2f8f46;
   --accent-hover: #267a3b;
   --accent-soft: rgba(47, 143, 70, 0.14);
+  --accent-text: #267a3b; /* testo verde su --accent-soft */
   --bg: #eef0f3;
   --panel: #ffffff;
   --panel-2: #f6f7f9;
@@ -23,6 +24,7 @@
   --font-mono: "Cascadia Code", "Consolas", "Fira Code", monospace;
 }
 [data-theme="dark"] {
+  --accent-text: #6cc282;
   --bg: #17191d;
   --panel: #1f2227;
   --panel-2: #24282e;
@@ -55,7 +57,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 
 /* ------------------------------------------------------------ toolbar */
 #toolbar {
-  display: flex;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
   align-items: center;
   gap: 8px;
   height: 44px;
@@ -77,7 +79,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .brand-mark.big { width: 56px; height: 48px; font-size: 22px; border-radius: 10px; }
 .brand-name { font-weight: 600; font-size: 14px; }
-.project-name { opacity: 0.75; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 30vw; }
+.project-name { opacity: 0.75; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .tb-btn {
   display: inline-flex; align-items: center; gap: 6px;
   height: 30px; padding: 0 12px;
@@ -90,7 +92,15 @@ button { font: inherit; color: inherit; cursor: pointer; }
 #toolbar .tb-btn.primary:hover { background: var(--accent-hover); }
 .tb-btn.primary.running .compile-icon { animation: spin 1s linear infinite; display: inline-block; }
 .tb-btn.primary.running { background: #5a6470; }
-.compile-group { display: flex; align-items: center; gap: 6px; }
+/* progetto a sinistra, vista al centro della finestra, compilazione e app a destra */
+.tb-group { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tb-group > :not(.project-name) { flex-shrink: 0; }
+.tb-right { justify-content: flex-end; }
+.compile-group { display: flex; }
+#btn-compile { border-radius: var(--radius) 0 0 var(--radius); }
+#btn-compile-menu { padding: 0 8px; border-left-color: rgba(255, 255, 255, 0.35); border-radius: 0 var(--radius) var(--radius) 0; }
+.compile-auto { padding: 0 6px; border-radius: 4px; background: rgba(0, 0, 0, 0.28); font-size: 11px; line-height: 17px; }
+.running .compile-auto { display: none; }
 .toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; opacity: 0.9; cursor: pointer; }
 .toggle input { accent-color: var(--accent); }
 .badge {
@@ -110,6 +120,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
   box-shadow: var(--shadow);
 }
 #project-menu { top: 36px; left: 0; }
+#compile-menu { top: 36px; right: 0; }
+#compile-menu button { padding-left: 30px; white-space: nowrap; }
+#menu-auto { position: relative; }
+#menu-auto[aria-checked="true"]::before { content: '✓'; position: absolute; left: 11px; color: var(--accent-text); font-weight: 700; }
 .dropdown button {
   display: block; width: 100%; padding: 7px 12px;
   border: 0; border-radius: 4px; background: transparent; text-align: left;
@@ -251,7 +265,7 @@ pre.log-body { padding: 8px 12px; font: 12px/1.45 var(--font-mono); white-space:
 /* ------------------------------------------------------------ pdf */
 .pdf-toolbar { gap: 2px; padding-left: 8px; }
 .pdf-scale { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; }
-.pdf-page-info { margin-right: 6px; font-variant-numeric: tabular-nums; font-weight: 500; }
+.pdf-page-info { margin-right: 6px; font-variant-numeric: tabular-nums; font-weight: 500; white-space: nowrap; flex-shrink: 0; }
 #pdf-wrap { flex: 1; position: relative; min-height: 0; }
 #pdf-container { position: absolute; inset: 0; overflow: auto; background: var(--pdf-bg); }
 .pdf-empty {
@@ -288,6 +302,18 @@ pre.log-body { padding: 8px 12px; font: 12px/1.45 var(--font-mono); white-space:
   background: var(--panel-2); border-top: 1px solid var(--border);
   font-size: 11.5px; color: var(--text-dim);
 }
+#statusbar > span { white-space: nowrap; }
+#statusbar > :not(#status-msg) { flex-shrink: 0; }
+#status-msg { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* il tasto Log sta all'inizio della colonna del sorgente (applyStatusInset), da dove sale il pannello */
+#btn-log {
+  display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px;
+  border: 1px solid var(--border); border-radius: 4px; background: var(--panel); color: var(--text); font-weight: 600;
+}
+#btn-log:hover { border-color: var(--accent); }
+#btn-log .badge { line-height: 15px; min-width: 16px; }
+#btn-log[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-text); }
+#btn-log[aria-expanded="true"] .log-arrow { transform: rotate(180deg); }
 #status-msg.ok { color: var(--accent); }
 #status-msg.err { color: var(--error); }
 
@@ -331,7 +357,10 @@ pre.log-body { padding: 8px 12px; font: 12px/1.45 var(--font-mono); white-space:
 .modal {
   width: min(460px, 90vw); padding: 20px 22px 16px;
   background: var(--panel); border-radius: 10px; box-shadow: var(--shadow); user-select: text;
+  display: flex; flex-direction: column; max-height: calc(100vh - 32px);
 }
+.modal > * { flex-shrink: 0; }
+.modal > #modal-body { flex-shrink: 1; min-height: 0; overflow-y: auto; } /* finestra bassa: scorre il contenuto, i tasti restano visibili */
 .modal h3 { margin: 0 0 10px; font-size: 16px; }
 #modal-body { color: var(--text-dim); margin-bottom: 12px; line-height: 1.5; }
 #modal-body code { font-family: var(--font-mono); font-size: 12px; }
@@ -393,7 +422,33 @@ body.resizing iframe, body.resizing #pdf-container, body.resizing-h #editor { po
 .link-btn:hover { text-decoration: underline; }
 
 #formatbar { flex-shrink: 0; }
-#pdf-download { width: auto; padding: 0 8px; font-size: 12px; font-weight: 600; color: var(--accent); }
+#pdf-download {
+  display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+  height: 26px; margin-left: 6px; padding: 0 10px;
+  border: 1px solid var(--accent); border-radius: 5px;
+  background: var(--accent-soft); color: var(--accent-text);
+  font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+#pdf-download:hover { background: var(--accent); color: #fff; }
+#pdf-download svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+#pdf-dark-toggle { flex-shrink: 0; white-space: nowrap; }
+[data-theme="light"] #pdf-dark-toggle { display: none; } /* con il tema chiaro il PDF è sempre chiaro */
+/* pannello del PDF stretto: resta solo l'icona, poi solo la spunta */
+.pdf-toolbar { container-type: inline-size; }
+@container (max-width: 400px) {
+  #pdf-download { padding: 0 6px; }
+  .pdf-download-label { display: none; }
+}
+@container (max-width: 470px) {
+  [data-theme="dark"] #pdf-download { padding: 0 6px; }
+  [data-theme="dark"] .pdf-download-label { display: none; }
+}
+@container (max-width: 350px) {
+  #pdf-dark-toggle span { display: none; }
+}
+@container (max-width: 300px) {
+  .pdf-scale { display: none; } /* fa posto al numero di pagina */
+}
 
 #workspace { position: relative; }
 #workspace.layout-editor #pdf-pane, #workspace.layout-editor #resizer-right { display: none; }

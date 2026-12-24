@@ -13,6 +13,7 @@ import {
   findMatches,
   rangeRects,
   nearestRect,
+  imageRegions,
   ZOOM_STEP,
 } from './pdfviewer-utils.js';
 
@@ -61,7 +62,10 @@ const STYLE = `
 .pdf-find-hit.current { background: rgba(255,120,0,.55); outline: 2px solid rgba(230,90,0,.95); outline-offset: 1px; }
 .pdf-dark .pdf-find-hit { mix-blend-mode: normal; background: rgba(255,214,0,.35); }
 .pdf-dark .pdf-find-hit.current { background: rgba(255,140,0,.5); }
+.pdf-dark .pdf-page { background: #191919; } /* il bianco dopo il filtro qui sotto */
 .pdf-dark .pdf-page canvas { filter: invert(0.9) hue-rotate(180deg); }
+/* Le immagini tengono i colori originali: copia non filtrata sopra la pagina, appena attenuata. */
+.pdf-dark .pdf-page canvas.pdf-images { filter: brightness(0.9); }
 `;
 
 function injectStyle() {
@@ -394,9 +398,12 @@ export class PdfViewer {
     setTimeout(remove, HIGHLIGHT_MS + 300);
   }
 
+  /** Pagina scura e testo chiaro (stesse tinte); le immagini restano come sono. */
   setDarkMode(on) {
+    if (this._dark === !!on) return;
     this._dark = !!on;
     this._container.classList.toggle('pdf-dark', this._dark);
+    for (const p of this._pages) this._updateImages(p);
   }
 
   destroy() {
@@ -784,7 +791,7 @@ export class PdfViewer {
       div.className = 'pdf-page';
       frag.appendChild(div);
       return {
-        div, canvas: null, task: null, token: 0, rendered: 0, pending: 0,
+        div, canvas: null, images: [], imagesCanvas: null, task: null, token: 0, rendered: 0, pending: 0,
         layerToken: 0, layersPending: false, textDiv: null, textLayerObj: null, linkDiv: null, findDiv: null,
       };
     });
@@ -863,6 +870,8 @@ export class PdfViewer {
       p.canvas.remove();
       p.canvas = null;
     }
+    p.images = [];
+    this._updateImages(p);
     p.rendered = 0;
   }
 
@@ -887,10 +896,13 @@ export class PdfViewer {
     canvas.height = Math.max(1, Math.floor(viewport.height));
 
     let task;
+    let ops = null; // comandi di disegno della pagina: dicono dove sono le immagini
+    let images = [];
     try {
-      task = proxy.render({ canvas, viewport });
+      task = proxy.render({ canvas, viewport, operationsFilter: (_i, list) => { ops = list; return true; } });
       p.task = task;
       await task.promise;
+      if (ops) images = imageRegions(ops, pdfjsLib.OPS, viewport);
     } catch (err) {
       if (p.token === token) {
         p.task = null;
@@ -909,7 +921,48 @@ export class PdfViewer {
     }
     p.div.insertBefore(canvas, p.div.firstChild);
     p.canvas = canvas;
+    p.images = images;
+    this._updateImages(p);
     p.rendered = scale;
+  }
+
+  // In modalità scura copia i pixel originali delle immagini in un canvas sopra la pagina
+  // (grande solo quanto serve), così il filtro che scurisce non le tocca.
+  _updateImages(p) {
+    if (p.imagesCanvas) {
+      p.imagesCanvas.width = p.imagesCanvas.height = 0;
+      p.imagesCanvas.remove();
+      p.imagesCanvas = null;
+    }
+    if (!this._dark || !p.canvas || !p.images.length) return;
+    const { width: W, height: H } = p.canvas;
+    const x0 = Math.floor(Math.min(...p.images.map((r) => r.box[0])) * W);
+    const y0 = Math.floor(Math.min(...p.images.map((r) => r.box[1])) * H);
+    const w = Math.ceil(Math.max(...p.images.map((r) => r.box[2])) * W) - x0;
+    const h = Math.ceil(Math.max(...p.images.map((r) => r.box[3])) * H) - y0;
+    if (!(w > 0) || !(h > 0)) return;
+    const c = document.createElement('canvas');
+    c.className = 'pdf-images';
+    c.width = w;
+    c.height = h;
+    Object.assign(c.style, {
+      left: (100 * x0) / W + '%', top: (100 * y0) / H + '%', width: (100 * w) / W + '%', height: (100 * h) / H + '%',
+    });
+    const ctx = c.getContext('2d');
+    ctx.translate(-x0, -y0);
+    for (const { quad, box } of p.images) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(box[0] * W, box[1] * H, (box[2] - box[0]) * W, (box[3] - box[1]) * H);
+      ctx.clip();
+      ctx.beginPath();
+      for (let k = 0; k < 8; k += 2) ctx.lineTo(quad[k] * W, quad[k + 1] * H);
+      ctx.clip();
+      ctx.drawImage(p.canvas, 0, 0);
+      ctx.restore();
+    }
+    p.canvas.after(c);
+    p.imagesCanvas = c;
   }
 
   _teardownPages() {
@@ -920,6 +973,7 @@ export class PdfViewer {
       this._cancelTask(p);
       this._releaseLayers(p);
       if (p.canvas) p.canvas.width = p.canvas.height = 0;
+      if (p.imagesCanvas) p.imagesCanvas.width = p.imagesCanvas.height = 0;
     }
     this._pages = [];
     this._pagesEl.replaceChildren();

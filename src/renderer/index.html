@@ -10,6 +10,7 @@
 </head>
 <body>
   <header id="toolbar">
+    <div class="tb-group">
     <button id="btn-sidebar" class="tb-btn icon" title="Mostra/nascondi barra laterale (Ctrl+Alt+0)">◧</button>
     <div class="brand"><span class="brand-mark">TeX</span><span class="brand-name">LaTeX Editor</span></div>
     <div class="menu-wrap">
@@ -32,27 +33,29 @@
       </div>
     </div>
     <span id="project-name" class="project-name"></span>
-    <div class="spacer"></div>
-    <div class="compile-group">
-      <button id="btn-compile" class="tb-btn primary" title="Compila (Ctrl+Invio)">
-        <span class="compile-icon">▶</span><span class="compile-label">Compila</span>
-      </button>
-      <label class="toggle" title="Compila automaticamente dopo le modifiche">
-        <input type="checkbox" id="chk-auto" /><span>Auto</span>
-      </label>
     </div>
     <div class="seg" id="layout-seg" title="Layout">
       <button data-layout="editor" title="Solo editor (Ctrl+Alt+1)">Editor</button>
       <button data-layout="split" title="Editor e PDF affiancati (Ctrl+Alt+2)">Entrambi</button>
       <button data-layout="pdf" title="Solo PDF (Ctrl+Alt+3)">PDF</button>
     </div>
+    <div class="tb-group tb-right">
+    <div class="menu-wrap compile-group">
+      <button id="btn-compile" class="tb-btn primary" title="Compila (Ctrl+Invio)">
+        <span class="compile-icon">▶</span><span class="compile-label">Compila</span><span id="compile-auto" class="compile-auto" title="Compila da sola dopo le modifiche" hidden>auto</span>
+      </button>
+      <button id="btn-compile-menu" class="tb-btn primary" title="Opzioni di compilazione" aria-label="Opzioni di compilazione" aria-haspopup="menu" aria-expanded="false">▾</button>
+      <div id="compile-menu" class="dropdown" role="menu" hidden>
+        <button data-action="toggle-auto" id="menu-auto" role="menuitemcheckbox" aria-checked="false">Compila mentre scrivi</button>
+        <div class="dropdown-sep"></div>
+        <button data-action="compile-clean" role="menuitem">Ricompila da zero</button>
+      </div>
+    </div>
     <button id="btn-history" class="tb-btn icon" title="Cronologia delle versioni (Ctrl+H)">🕘</button>
-    <button id="btn-log" class="tb-btn" title="Log e problemi (Ctrl+L)">
-      Log <span id="badge-errors" class="badge err" hidden>0</span><span id="badge-warnings" class="badge warn" hidden>0</span>
-    </button>
     <button id="btn-theme" class="tb-btn icon" title="Tema chiaro/scuro (Ctrl+Maiusc+T)">☾</button>
     <button id="btn-fullscreen" class="tb-btn icon" title="Schermo intero (F11)">⛶</button>
     <button id="btn-settings" class="tb-btn icon" title="Impostazioni (Ctrl+,)">⚙</button>
+    </div>
   </header>
 
   <main id="workspace">
@@ -119,8 +122,13 @@
         <button id="pdf-fit-page" class="icon-btn" title="Adatta alla pagina">⤢</button>
         <div class="spacer"></div>
         <span id="pdf-page" class="pdf-page-info"></span>
-        <button id="pdf-dark" class="icon-btn" title="PDF in modalità scura">◐</button>
-        <button id="pdf-download" class="icon-btn download" title="Scarica PDF (Ctrl+E)">⬇ PDF</button>
+        <label id="pdf-dark-toggle" class="toggle" title="Scurisce anche il PDF (le immagini restano come sono; il file scaricato non cambia)">
+          <input type="checkbox" id="pdf-dark" aria-label="PDF scuro" /><span>PDF scuro</span>
+        </label>
+        <button id="pdf-download" title="Scarica PDF (Ctrl+E)" aria-label="Scarica PDF">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M4.75 6.75 8 10l3.25-3.25M2.5 11v2.5h11V11" /></svg>
+          <span class="pdf-download-label">Scarica PDF</span>
+        </button>
       </div>
       <div id="pdf-wrap">
         <div id="pdf-container"></div>
@@ -140,6 +148,9 @@
   </main>
 
   <footer id="statusbar">
+    <button id="btn-log" title="Log e problemi (Ctrl+L)" aria-expanded="false" aria-controls="log-panel">
+      <span class="log-arrow" aria-hidden="true">▴</span>Log<span id="badge-errors" class="badge err" hidden>0</span><span id="badge-warnings" class="badge warn" hidden>0</span>
+    </button>
     <span id="status-msg">Pronto</span>
     <div class="spacer"></div>
     <span id="status-cursor"></span>

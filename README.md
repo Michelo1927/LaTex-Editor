@@ -41,9 +41,10 @@ Altri comandi:
   `images/` o `figures/`) e inserisce la figura; dentro una `figure` già aperta inserisce
   solo `\includegraphics`.
 - **Template**: documento vuoto, articolo, relazione, presentazione beamer, lettera.
-- **Compilazione**: Ctrl+S o Ctrl+Invio; con *Auto* attivo compila da sola dopo una breve
-  pausa nella scrittura. I file si salvano automaticamente.
-- **Errori**: pannello *Log* con errori e avvisi cliccabili, sottolineature nell'editor e
+- **Compilazione**: Ctrl+S o Ctrl+Invio; con *Compila mentre scrivi* (menu ▾ accanto a
+  *Compila*) compila da sola dopo una breve pausa nella scrittura. Dallo stesso menu,
+  *Ricompila da zero*. I file si salvano automaticamente.
+- **Errori**: pannello *Log* (tasto in basso a sinistra) con errori e avvisi cliccabili, sottolineature nell'editor e
   output grezzo di Tectonic.
 - **SyncTeX**: doppio clic su una parola del PDF per andare alla riga (e alla parola) nel
   sorgente; doppio clic nell'editor, Ctrl+Alt+J o il pulsante ⇥ per evidenziare il punto
@@ -59,7 +60,7 @@ Altri comandi:
   LaTeX invece di tre. Se qualcosa sembra strano: *Compila → Ricompila da zero*.
   I pacchetti già scaricati vengono usati senza controllare la rete; quelli mancanti
   vengono scaricati automaticamente.
-- **Tema** chiaro/scuro (Ctrl+Maiusc+T) ed eventuale inversione dei colori del PDF.
+- **Tema** chiaro/scuro (Ctrl+Maiusc+T); con il tema scuro la spunta «PDF scuro» scurisce anche il PDF, lasciando intatte le immagini.
 - **Barra di formattazione** sopra l'editor: titoli, grassetto/corsivo, elenchi, formule,
   riferimenti e citazioni con ricerca, link, figure (scegliendo un'immagine del progetto) e
   tabelle (griglia righe × colonne).

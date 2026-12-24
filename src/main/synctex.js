@@ -39,18 +39,26 @@ function parseSynctex(text, baseDir) {
     return Number.isFinite(v) ? v : NaN;
   };
 
+  const addInput = (ln) => {
+    const m = /^Input:(\d+):(.*)$/.exec(ln);
+    if (!m) return false;
+    // Tectonic lascia vuoto il nome dei file interni al bundle (classi, pacchetti): ignorali.
+    const name = m[2].trim();
+    if (name) {
+      const abs = normPath(path.resolve(baseDir || '.', name));
+      inputs.set(Number(m[1]), { path: abs, key: cmpKey(abs) });
+    }
+    return true;
+  };
+
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
     if (!ln) continue;
     if (!inContent) {
       if (ln.startsWith('Content:')) { inContent = true; continue; }
       let m;
-      if ((m = /^Input:(\d+):(.*)$/.exec(ln))) {
-        // Tectonic lascia vuoto il nome dei file interni al bundle (classi, pacchetti): ignorali.
-        if (!m[2].trim()) continue;
-        const abs = normPath(path.resolve(baseDir || '.', m[2].trim()));
-        inputs.set(Number(m[1]), { path: abs, key: cmpKey(abs) });
-      } else if ((m = /^Magnification:\s*(-?[\d.]+)/.exec(ln))) mag = Number(m[1]) || 1000;
+      if (addInput(ln)) continue;
+      if ((m = /^Magnification:\s*(-?[\d.]+)/.exec(ln))) mag = Number(m[1]) || 1000;
       else if ((m = /^Unit:\s*(-?[\d.]+)/.exec(ln))) unit = Number(m[1]) || 1;
       else if ((m = /^X Offset:\s*(-?[\d.]+)/.exec(ln))) xOff = Number(m[1]) || 0;
       else if ((m = /^Y Offset:\s*(-?[\d.]+)/.exec(ln))) yOff = Number(m[1]) || 0;
@@ -58,6 +66,8 @@ function parseSynctex(text, baseDir) {
     }
     if (scale === null) scale = (unit * (mag / 1000) / 65536) * (72 / 72.27);
     const c = ln[0];
+    // I file aperti dopo la prima pagina (tipico di \include) sono dichiarati in mezzo al contenuto.
+    if (c === 'I' && addInput(ln)) continue;
     if (c === '{') {
       const n = parseInt(ln.slice(1), 10);
       cur = Number.isFinite(n) ? (pages.get(n) || (pages.set(n, newPage()), pages.get(n))) : null;
