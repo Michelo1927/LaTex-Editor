@@ -396,12 +396,86 @@ module.exports = [
     },
   },
   {
+    // Primo PDF: le lettere volano dall'editor alla pagina. Poi solo dissolvenza; niente se il
+    // sistema chiede meno animazioni o se l'editor non si vede.
+    nome: 'letter-dust',
+    prepara(H) {
+      dueProgetti(H);
+      H.ritardoCompilazione = 900;
+    },
+    async esegui(H) {
+      await H.fuoco();
+      const movimento = (value) => H.win().webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] });
+      await movimento('no-preference');
+      await H.attendi(`!!document.getElementById('pdf-wrap')`, 'pagina caricata');
+      await H.js(`(() => {
+        window.viste = { polvere: 0, copie: 0 };
+        new MutationObserver((l) => { for (const m of l) for (const n of m.addedNodes) {
+          if (n.id === 'letter-dust') viste.polvere++;
+          if (n.classList?.contains('pdf-ghost')) viste.copie++;
+        } }).observe(document.body, { childList: true, subtree: true });
+      })()`);
+      const stato = () => H.js(`({ ...viste, ora: !!document.getElementById('letter-dust') || !!document.querySelector('.pdf-ghost'),
+        pagina: Number(getComputedStyle(document.querySelector('.pdf-page canvas')).opacity) })`);
+      const ferma = async (atteso, cosa) => {
+        await H.sleep(150);
+        assert.ok(await H.aspetta(async () => !(await stato()).ora && (await stato()).pagina === 1), cosa + ': alla fine resta solo la pagina');
+        const { polvere, copie } = await stato();
+        assert.deepEqual({ polvere, copie }, atteso, cosa);
+      };
+      const ricompila = async () => {
+        const n = H.compilazioni.length;
+        await H.js(`document.getElementById('btn-compile').click()`);
+        assert.ok(await H.aspetta(() => H.compilazioni.length === n + 1 && H.compilazioni[n].finita), 'ricompilato');
+        await H.attendi(`document.getElementById('status-msg').textContent.startsWith('Compilato in')`, 'PDF ricaricato');
+      };
+
+      await H.attendi(`!!document.getElementById('letter-dust')`, 'polvere di lettere');
+      assert.equal((await stato()).pagina, 0, 'la pagina affiora solo quando arrivano le lettere');
+      assert.equal(await H.js(`document.elementFromPoint(innerWidth / 2 - 60, 200).id`) === 'letter-dust', false, 'non blocca il mouse');
+      await H.scrivi('x'); // si può scrivere mentre volano
+      assert.ok((await H.testo()).includes('x'), 'testo scritto');
+      await ferma({ polvere: 1, copie: 0 }, 'primo PDF');
+
+      H.ritardoCompilazione = 60;
+      await ricompila();
+      await ferma({ polvere: 1, copie: 1 }, 'ricompilazione: dissolvenza');
+      await movimento('reduce');
+      await ricompila();
+      await ferma({ polvere: 1, copie: 1 }, 'meno animazioni: niente dissolvenza');
+      await movimento('no-preference');
+
+      await H.js(`document.querySelector('[data-layout="pdf"]').click()`);
+      H.apri(H.dir('B'));
+      await H.attendi(`document.getElementById('project-name').textContent === 'B' && !!document.querySelector('.pdf-page canvas')`, 'progetto B');
+      await ferma({ polvere: 1, copie: 1 }, 'solo PDF: niente volo');
+
+      // Finestra non visibile quando arriva il PDF: il volo aspetta che si torni nell'app.
+      const visibile = (si) => H.js(`Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${!si} });
+        document.dispatchEvent(new Event('visibilitychange'))`);
+      await H.js(`document.querySelector('[data-layout="split"]').click()`);
+      await visibile(false);
+      H.apri(H.dir('A'));
+      assert.ok(await H.aspetta(() => H.compilazioni.at(-1).progetto === 'A' && H.compilazioni.at(-1).finita), 'A compilato');
+      await H.attendi(`document.getElementById('project-name').textContent === 'A' && document.getElementById('status-msg').textContent.startsWith('Compilato in')`, 'progetto A');
+      await ricompila(); // anche un secondo PDF, sempre senza guardare
+      await H.sleep(300);
+      assert.equal((await stato()).polvere, 1, 'non vola di nascosto');
+      await visibile(true);
+      assert.ok(await H.aspetta(async () => (await stato()).polvere === 2, 3000), 'vola al ritorno');
+      await H.aspetta(async () => !(await stato()).ora);
+      assert.equal((await stato()).polvere, 2, 'una volta sola');
+      assert.equal((await stato()).pagina, 1, 'resta la pagina');
+    },
+  },
+  {
     // PDF scuro: solo con il tema scuro e la spunta, e senza toccare i colori delle immagini.
     nome: 'dark-pdf',
     prepara(H) { unProgetto(H, { 'main.tex': doc('\\includegraphics{foto}') }); },
     async esegui(H) {
       await H.pronto('P', 'includegraphics');
       await H.attendi(`!!document.querySelector('.pdf-page canvas')`, 'pagina disegnata');
+      await H.attendi(`!document.getElementById('letter-dust')`, 'fine dell\'animazione');
       const stato = () => H.js(`({
         spunta: document.getElementById('pdf-dark-toggle').getClientRects().length > 0,
         scuro: document.getElementById('pdf-container').classList.contains('pdf-dark'),

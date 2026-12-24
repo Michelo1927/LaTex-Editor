@@ -20,6 +20,7 @@ import {
 const PAD = 12; // outer padding and gap between pages (CSS px)
 const MAX_CANVAS_PIXELS = 32 * 1024 * 1024;
 const HIGHLIGHT_MS = 1500;
+const FADE_MS = 220;
 
 const STYLE = `
 .pdf-container { overflow: auto; position: relative; background: #4a4d52; }
@@ -56,6 +57,8 @@ const STYLE = `
   border: 2px solid rgba(255,140,0,.95); background: rgba(255,214,0,.35); border-radius: 2px;
   animation: pdf-highlight-fade ${HIGHLIGHT_MS}ms ease-out forwards; }
 @keyframes pdf-highlight-fade { 0% { opacity: 1; } 70% { opacity: 1; } 100% { opacity: 0; } }
+.pdf-ghost { position: absolute; left: 0; top: 0; overflow: hidden; pointer-events: none; }
+.pdf-ghost .pdf-page { position: absolute; }
 .pdf-findlayer { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .pdf-find-hit { position: absolute; border-radius: 2px; background: rgba(255,214,0,.42);
   mix-blend-mode: multiply; }
@@ -107,8 +110,13 @@ export class PdfViewer {
     this._statusRaf = 0;
     this._renderTimer = 0;
     this._destroyed = false;
+    this._drawWaiters = new Set(); // vedi whenDrawn
+    this._ghost = null; // { el, scrollTop }: copia della vista di prima, sopra le pagine nuove
+    this._swap = 0; // quante volte è cambiato il documento
+    this._compose = false; // pagine appena disegnate da tenere nascoste (effect: 'compose')
 
     this._onScroll = () => {
+      if (this._ghost && Math.abs(container.scrollTop - this._ghost.scrollTop) > 1) this._dropGhost();
       if (this._statusRaf) return;
       this._statusRaf = requestAnimationFrame(() => {
         this._statusRaf = 0;
@@ -267,7 +275,7 @@ export class PdfViewer {
     return best + 1;
   }
 
-  async load(data, { keepPosition = true } = {}) {
+  async load(data, { keepPosition = true, effect = null } = {}) {
     if (this._destroyed) return;
     const gen = ++this._gen;
     const anchor = keepPosition && this._doc ? this._getAnchor() : null;
@@ -296,8 +304,12 @@ export class PdfViewer {
     }
 
     // Swap in the new document.
-    this._teardownPages();
     const oldDoc = this._doc;
+    const swap = ++this._swap;
+    if (effect && oldDoc) this._takeGhost();
+    else this._dropGhost();
+    this._compose = effect === 'compose';
+    this._teardownPages();
     this._doc = doc;
     this._proxies = proxies;
     this._base = proxies.map((p) => {
@@ -324,6 +336,12 @@ export class PdfViewer {
       this._container.scrollLeft = 0;
     }
     this._startObserver();
+    if (this._ghost) {
+      this._ghost.scrollTop = this._container.scrollTop;
+      this.whenDrawn(1500).then(() => { if (swap === this._swap) this._fadeGhost(); });
+    } else if (effect) {
+      this._pagesEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FADE_MS, easing: 'ease-out' });
+    }
     this._emitStatus();
     if (this._find) this._runFind({ keepIndex: Math.max(0, this._find.index) });
   }
@@ -417,6 +435,7 @@ export class PdfViewer {
     this._pagesEl.removeEventListener('dblclick', this._onDbl);
     this._pagesEl.removeEventListener('copy', this._onCopy);
     this._pagesEl.removeEventListener('mousedown', this._onMouseDown);
+    this._dropGhost();
     this._teardownPages();
     if (this._doc) {
       try { this._doc.destroy(); } catch { /* ignore */ }
@@ -924,6 +943,11 @@ export class PdfViewer {
     p.images = images;
     this._updateImages(p);
     p.rendered = scale;
+    if (this._compose) {
+      // Nascosta finché non parte l'animazione; se non partisse, ricompare da sola.
+      for (const c of p.div.querySelectorAll(':scope > canvas')) c.animate([{ opacity: 0 }, { opacity: 0 }], 3000);
+    }
+    this._checkDrawn();
   }
 
   // In modalità scura copia i pixel originali delle immagini in un canvas sopra la pagina
@@ -977,6 +1001,92 @@ export class PdfViewer {
     }
     this._pages = [];
     this._pagesEl.replaceChildren();
+    this._checkDrawn();
+  }
+
+  /** Indici delle pagine che si vedono, anche in parte. */
+  _inView() {
+    const top = this._container.scrollTop;
+    const bottom = top + this._container.clientHeight;
+    return this._pages.map((_, i) => i).filter((i) => this._tops[i] < bottom && this._tops[i] + this._heights[i] > top);
+  }
+
+  /**
+   * Aspetta che le pagine visibili siano disegnate e restituisce i loro canvas; [] se non ce ne sono
+   * (riquadro nascosto, altro documento) o se dopo ms non sono ancora pronte.
+   */
+  whenDrawn(ms = 2500) {
+    return new Promise((resolve) => {
+      const finish = (canvases) => {
+        clearTimeout(timer);
+        this._drawWaiters.delete(finish);
+        resolve(canvases);
+      };
+      const timer = setTimeout(() => finish([]), ms);
+      this._drawWaiters.add(finish);
+      this._checkDrawn();
+    });
+  }
+
+  _checkDrawn() {
+    if (!this._drawWaiters.size) return;
+    const canvases = this._inView().map((i) => this._pages[i].canvas);
+    if (canvases.every(Boolean)) for (const finish of [...this._drawWaiters]) finish(canvases);
+  }
+
+  /** Dopo load con effect 'compose': le pagine tornano visibili; chi chiama le anima subito. */
+  async drawnToCompose() {
+    const swap = this._swap;
+    const canvases = await this.whenDrawn(10000); // con la seconda passata in corso può volerci di più
+    if (swap !== this._swap || this._destroyed) return [];
+    this._compose = false;
+    for (const c of this._pagesEl.querySelectorAll('canvas')) for (const a of c.getAnimations()) a.cancel();
+    return canvases;
+  }
+
+  // Dissolvenza: le pagine visibili passano in una copia ferma sopra il riquadro, che svanisce
+  // quando quelle nuove sono disegnate (così non si vede la pagina bianca nel frattempo).
+  _takeGhost() {
+    const view = this._inView().map((i) => this._pages[i]).filter((p) => p.canvas);
+    if (!view.length) return; // non ancora disegnate: vale la copia di prima, se c'è
+    this._dropGhost();
+    const c = this._container;
+    const el = document.createElement('div');
+    el.className = 'pdf-ghost' + (this._dark ? ' pdf-dark' : '');
+    Object.assign(el.style, {
+      width: c.clientWidth + 'px', height: c.clientHeight + 'px', background: getComputedStyle(c).backgroundColor,
+    });
+    for (const p of view) {
+      const page = document.createElement('div');
+      page.className = 'pdf-page';
+      Object.assign(page.style, {
+        left: p.div.offsetLeft - c.scrollLeft + 'px', top: p.div.offsetTop - c.scrollTop + 'px',
+        width: p.div.style.width, height: p.div.style.height,
+      });
+      for (const canvas of [p.canvas, p.imagesCanvas]) {
+        if (!canvas) continue;
+        for (const a of canvas.getAnimations()) a.cancel();
+        page.appendChild(canvas);
+      }
+      p.canvas = p.imagesCanvas = null;
+      el.appendChild(page);
+    }
+    c.after(el);
+    this._ghost = { el, scrollTop: c.scrollTop };
+  }
+
+  _fadeGhost() {
+    const ghost = this._ghost;
+    if (!ghost) return;
+    ghost.el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: FADE_MS, easing: 'ease-out', fill: 'forwards' });
+    setTimeout(() => { if (this._ghost === ghost) this._dropGhost(); }, FADE_MS);
+  }
+
+  _dropGhost() {
+    if (!this._ghost) return;
+    for (const c of this._ghost.el.querySelectorAll('canvas')) c.width = c.height = 0;
+    this._ghost.el.remove();
+    this._ghost = null;
   }
 
   _emitStatus() {

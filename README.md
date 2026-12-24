@@ -45,6 +45,8 @@ Altri comandi:
   *Compila*) compila da sola dopo una breve pausa nella scrittura. Dallo stesso menu,
   *Ricompila da zero*. I file si salvano automaticamente. Nei documenti lunghi il PDF si vede
   già dopo la prima passata; indice e riferimenti si aggiornano subito dopo, in secondo piano.
+  Quando il PDF compare la prima volta, le lettere volano dall'editor alla pagina; alle
+  compilazioni dopo c'è solo una dissolvenza (niente animazioni se il sistema chiede di ridurle).
 - **Errori**: pannello *Log* (tasto in basso a sinistra) con errori e avvisi cliccabili, sottolineature nell'editor e
   output grezzo di Tectonic.
 - **SyncTeX**: doppio clic su una parola del PDF per andare alla riga (e alla parola) nel

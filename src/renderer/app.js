@@ -11,6 +11,7 @@ import { SearchPanel } from './searchpanel.js';
 import { HistoryPanel } from './historypanel.js';
 import { OutlinePanel } from './outlinepanel.js';
 import { buildOutline, wordCount } from './texanalysis.js';
+import { playLetterDust } from './letterdust.js';
 
 const api = window.api;
 const $ = (id) => document.getElementById(id);
@@ -33,11 +34,14 @@ const state = {
   rawOutput: '',
   rawLog: '',
   hasPdf: false,
+  dustDue: false, // il PDF di questo progetto non si è ancora visto: la prima volta è animato
 };
 
 let editor;
 let tree;
 let pdf;
+let stopDust = () => {}; // conclude subito l'animazione del primo PDF
+let dustTurn = 0;
 let saveTimer = null;
 let autoTimer = null;
 let indexTimer = null;
@@ -240,6 +244,7 @@ function setupResizers() {
 
 // ================================================================= PDF
 function createPdfViewer() {
+  stopDust();
   if (pdf) pdf.destroy();
   $('pdf-container').replaceChildren();
   pdf = new PdfViewer($('pdf-container'), { workerSrc: 'app://bundle/dist/pdf.worker.mjs' });
@@ -253,6 +258,7 @@ function createPdfViewer() {
   pdf.onFind(updatePdfFindCount);
   closePdfFind();
   state.hasPdf = false;
+  state.dustDue = true;
   $('pdf-empty').hidden = false;
 }
 
@@ -1097,6 +1103,25 @@ function endRun() {
   setCompiling(false);
 }
 
+/** Per la polvere di lettere servono editor e PDF affiancati, con del testo nell'editor. */
+function canPlayDust() {
+  const seen = (el) => el.getClientRects().length > 0;
+  return !!editor.currentPath && seen(editor.view.scrollDOM) && seen($('pdf-container')) && $('history-view').hidden;
+}
+
+async function startDust(viewer) {
+  // Durante una compilazione lunga si guarda spesso un'altra finestra: si aspetta il ritorno.
+  // Se nel frattempo arriva un altro PDF ci pensa la chiamata per quello.
+  const turn = ++dustTurn;
+  while (document.hidden) await new Promise((r) => document.addEventListener('visibilitychange', r, { once: true }));
+  if (turn !== dustTurn || viewer !== pdf) return;
+  const canvases = await viewer.drawnToCompose();
+  if (turn !== dustTurn || viewer !== pdf || document.hidden) return; // coperta di nuovo: al prossimo PDF
+  state.dustDue = false;
+  if (!canvases.length || !canPlayDust()) return;
+  stopDust = playLetterDust({ view: editor.view, container: $('pdf-container'), canvases });
+}
+
 /** Mostra avvisi e PDF di una compilazione; false se intanto si è aperto un altro progetto. */
 async function showResult(res) {
   state.diagnostics = res.diagnostics || [];
@@ -1107,10 +1132,16 @@ async function showResult(res) {
   if (!res.pdf) return true;
   const viewer = pdf; // cambia se si apre un altro progetto durante il caricamento
   try {
-    await viewer.load(res.pdf, { keepPosition: true });
+    // La prima volta le lettere volano dall'editor alla pagina; poi solo una dissolvenza.
+    const motion = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const dust = motion && state.dustDue && canPlayDust();
+    if (!dust) state.dustDue = false;
+    stopDust();
+    await viewer.load(res.pdf, { keepPosition: true, effect: dust ? 'compose' : motion ? 'fade' : null });
     if (viewer !== pdf) return false;
     state.hasPdf = true;
     $('pdf-empty').hidden = true;
+    if (dust) startDust(viewer); // senza aspettarla: la compilazione è già finita
   } catch (e) {
     if (viewer !== pdf) return false;
     toast('PDF non leggibile: ' + errMsg(e), 'error');
@@ -1393,6 +1424,7 @@ async function reloadDocs(files) {
 
 // ================================================================= fase 2: layout
 function setLayout(mode) {
+  stopDust();
   const ws = $('workspace');
   ws.classList.remove('layout-editor', 'layout-pdf', 'layout-split');
   ws.classList.add('layout-' + mode);
