@@ -47,10 +47,10 @@ tectonic.cancelCompile = () => {
   inCorso.annulla();
   return true;
 };
-tectonic.compile = ({ projectDir, mainFile, outDir, onOutput }) => {
+tectonic.compile = ({ projectDir, mainFile, outDir, onOutput, onPartial }) => {
   if (inCorso) inCorso.annulla();
   const inizio = Date.now();
-  const voce = { progetto: path.basename(projectDir), annullata: false };
+  const voce = { progetto: path.basename(projectDir), annullata: false, finita: false };
   compilazioni.push(voce);
   return new Promise((resolve) => {
     const fine = (dati) => {
@@ -60,7 +60,8 @@ tectonic.compile = ({ projectDir, mainFile, outDir, onOutput }) => {
         durationMs: Date.now() - inizio, cancelled: false, runs: 1, mode: 'full', ...dati,
       });
     };
-    const timer = setTimeout(() => {
+    let rifinitura = null;
+    const timer = setTimeout(async () => {
       try {
         const sorgente = fs.readFileSync(path.join(projectDir, mainFile), 'utf8');
         if (sorgente.includes('\\comandoinesistente')) {
@@ -72,7 +73,15 @@ tectonic.compile = ({ projectDir, mainFile, outDir, onOutput }) => {
         fs.writeFileSync(pdfPath, sorgente.includes('\\includegraphics') ? pdfConImmagini() : pdfMinimo(voce.progetto));
         if (onOutput) onOutput('note: compilazione finta completata\n');
         const avvisi = path.join(projectDir, 'avvisi-finti.txt'); // stderr scelto dallo scenario
-        fine({ ok: true, exitCode: 0, pdfPath, stderr: fs.existsSync(avvisi) ? fs.readFileSync(avvisi, 'utf8') : '' });
+        const dati = { ok: true, exitCode: 0, pdfPath, stderr: fs.existsSync(avvisi) ? fs.readFileSync(avvisi, 'utf8') : '' };
+        if (H.ritardoRifinitura) { // seconda passata: prima si mostra il PDF
+          await onPartial({ ...dati, durationMs: 30000, runs: 1, stderr: 'warning: main.tex:1: Reference `nuova\' undefined\n' + dati.stderr });
+          if (voce.annullata) return;
+          await new Promise((r) => { rifinitura = setTimeout(r, H.ritardoRifinitura); });
+          dati.runs = 2;
+        }
+        voce.finita = true;
+        fine(dati);
       } catch (e) {
         fine({ exitCode: 1, stderr: 'error: ' + e.message });
       }
@@ -80,6 +89,7 @@ tectonic.compile = ({ projectDir, mainFile, outDir, onOutput }) => {
     inCorso = {
       annulla() {
         clearTimeout(timer);
+        clearTimeout(rifinitura);
         voce.annullata = true;
         fine({ cancelled: true });
       },
@@ -98,6 +108,7 @@ const H = {
   shell,
   compilazioni,
   ritardoCompilazione: 60,
+  ritardoRifinitura: 0, // se > 0 servono due passate
   win: () => BrowserWindow.getAllWindows()[0],
   finestre: () => BrowserWindow.getAllWindows(),
   js: (codice) => H.win().webContents.executeJavaScript(codice, true),

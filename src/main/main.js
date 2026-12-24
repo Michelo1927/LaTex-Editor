@@ -353,6 +353,46 @@ function tidyDiagnostics(list) {
   return out.sort((a, b) => rank[a.severity] - rank[b.severity]);
 }
 
+/** Quello che serve alla finestra dopo una compilazione (finita, o dopo la prima passata). */
+async function compileResult(p, res) {
+  let log = '';
+  if (res.logPath && fs.existsSync(res.logPath)) {
+    try { log = fs.readFileSync(res.logPath, 'utf8'); } catch { /* ignore */ }
+  }
+  let diagnostics = [];
+  try {
+    const files = project.flattenFiles(await project.listTree(p.dir));
+    const mainText = await project.readText(p.dir, p.mainFile).catch(() => '');
+    diagnostics = tidyDiagnostics(parseDiagnostics({
+      log, stderr: res.stderr || '', projectDir: p.dir, files, mainFile: p.mainFile,
+    }));
+    diagnostics = locatePackages(diagnostics, { files, mainFile: p.mainFile, mainText });
+  } catch (e) {
+    console.error('Errore nel parser del log:', e);
+  }
+  let pdf = null;
+  if (res.pdfPath && fs.existsSync(res.pdfPath)) pdf = new Uint8Array(fs.readFileSync(res.pdfPath));
+  const stillOpen = current === p; // nel frattempo si può aver aperto un altro progetto
+  if (res.synctexPath && stillOpen) {
+    lastSynctexPath = res.synctexPath;
+    syncCache = null;
+  }
+  const hasErrors = diagnostics.some((d) => d.severity === 'error');
+  if (res.ok && pdf && !hasErrors && stillOpen) snapshotNow();
+  return {
+    ok: !!res.ok && !!pdf,
+    hasErrors,
+    exitCode: res.exitCode,
+    pdf,
+    diagnostics,
+    log,
+    output: (res.stdout || '') + (res.stderr || ''),
+    durationMs: res.durationMs,
+    runs: res.runs,
+    mode: res.mode,
+  };
+}
+
 // ---------------------------------------------------------------- IPC
 function handle(channel, fn) {
   ipcMain.handle(channel, async (_e, ...args) => fn(...args));
@@ -484,44 +524,13 @@ function registerIpc() {
       incremental: !(opts && opts.clean),
       offline: settings.offlineCompile !== false,
       onOutput: (chunk) => send('compile:output', chunk),
+      onPartial: async (r) => {
+        const partial = await compileResult(p, r);
+        if (current === p) send('compile:partial', { ...partial, dir: p.dir });
+      },
     });
     if (res.cancelled) return { ok: false, cancelled: true, diagnostics: [] };
-    let log = '';
-    if (res.logPath && fs.existsSync(res.logPath)) {
-      try { log = fs.readFileSync(res.logPath, 'utf8'); } catch { /* ignore */ }
-    }
-    let diagnostics = [];
-    try {
-      const files = project.flattenFiles(await project.listTree(p.dir));
-      const mainText = await project.readText(p.dir, p.mainFile).catch(() => '');
-      diagnostics = tidyDiagnostics(parseDiagnostics({
-        log, stderr: res.stderr || '', projectDir: p.dir, files, mainFile: p.mainFile,
-      }));
-      diagnostics = locatePackages(diagnostics, { files, mainFile: p.mainFile, mainText });
-    } catch (e) {
-      console.error('Errore nel parser del log:', e);
-    }
-    let pdf = null;
-    if (res.pdfPath && fs.existsSync(res.pdfPath)) pdf = new Uint8Array(fs.readFileSync(res.pdfPath));
-    const stillOpen = current === p; // nel frattempo si può aver aperto un altro progetto
-    if (res.synctexPath && stillOpen) {
-      lastSynctexPath = res.synctexPath;
-      syncCache = null;
-    }
-    const hasErrors = diagnostics.some((d) => d.severity === 'error');
-    if (res.ok && pdf && !hasErrors && stillOpen) snapshotNow();
-    return {
-      ok: !!res.ok && !!pdf,
-      hasErrors,
-      exitCode: res.exitCode,
-      pdf,
-      diagnostics,
-      log,
-      output: (res.stdout || '') + (res.stderr || ''),
-      durationMs: res.durationMs,
-      runs: res.runs,
-      mode: res.mode,
-    };
+    return compileResult(p, res);
   });
   handle('compile:cancel', () => tectonic.cancelCompile());
 

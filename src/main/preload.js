@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('api', {
     run: (opts) => invoke('compile:run', opts),
     cancel: () => invoke('compile:cancel'),
     onOutput: on('compile:output'),
+    onPartial: on('compile:partial'),
   },
   tectonic: {
     status: () => invoke('tectonic:status'),

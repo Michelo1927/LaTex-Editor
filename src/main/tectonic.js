@@ -204,6 +204,8 @@ function freshFile(p, startMs) {
 
 const PREV_DIR = '.prev';
 const MAX_INCREMENTAL_RUNS = 4;
+// Se la prima passata dura meno, tanto vale aspettare le altre invece di mostrare il PDF due volte.
+const PARTIAL_MIN_MS = 3000;
 const OUTPUT_EXTS = new Set(['.pdf', '.log', '.blg', '.xdv']);
 
 /** Elenca (relativi) gli ausiliari presenti in dir, escluse le uscite e PREV_DIR. */
@@ -308,7 +310,12 @@ function runTectonic({ tectonicPath, projectDir, args, state, onOutput }) {
   });
 }
 
-async function compile({ tectonicPath, projectDir, mainFile, outDir, onOutput, incremental = true, offline = true }) {
+/**
+ * @param {(r: object) => Promise<void>} [o.onPartial] chiamata dopo la prima passata, se ne servono
+ *   altre e quella è durata almeno partialMinMs: il PDF è già leggibile, ma indice e riferimenti
+ *   possono avere numeri vecchi. La passata dopo parte solo quando ha finito (riscrive gli stessi file).
+ */
+async function compile({ tectonicPath, projectDir, mainFile, outDir, onOutput, onPartial, partialMinMs = PARTIAL_MIN_MS, incremental = true, offline = true }) {
   if (current) cancelCompile();
   const state = { child: null, cancelled: false };
   current = state;
@@ -345,6 +352,23 @@ async function compile({ tectonicPath, projectDir, mainFile, outDir, onOutput, i
     return r;
   };
 
+  const result = () => {
+    const pdfPath = last.ok && freshFile(pdf, startMs) ? pdf : null;
+    return {
+      ok: !!last.ok && !state.cancelled && !!pdfPath,
+      exitCode: last.exitCode,
+      pdfPath,
+      synctexPath: pdfPath && freshFile(syn, startMs) ? syn : null,
+      logPath: fs.existsSync(log) ? log : null,
+      stdout,
+      stderr,
+      durationMs: Date.now() - startMs,
+      cancelled: state.cancelled,
+      runs,
+      mode,
+    };
+  };
+
   try {
     let incr = incremental && hasPrev(absOut, base);
     mode = incr ? 'incremental' : 'full';
@@ -362,6 +386,10 @@ async function compile({ tectonicPath, projectDir, mainFile, outDir, onOutput, i
       // ripeti finché gli ausiliari non si stabilizzano (solo in modalità incrementale)
       while (incr && runs < MAX_INCREMENTAL_RUNS && auxChanged(absOut)) {
         savePrev(absOut);
+        if (onPartial && runs === 1 && Date.now() - startMs >= partialMinMs) {
+          try { await onPartial(result()); } catch (e) { console.error('PDF provvisorio:', e); }
+          if (state.cancelled) break;
+        }
         const r = await once(true);
         if (state.cancelled || !r.ok) { last = r.ok ? last : r; break; }
         last = r;
@@ -372,20 +400,7 @@ async function compile({ tectonicPath, projectDir, mainFile, outDir, onOutput, i
     if (current === state) current = null;
   }
 
-  const pdfPath = last.ok && freshFile(pdf, startMs) ? pdf : null;
-  return {
-    ok: !!last.ok && !state.cancelled && !!pdfPath,
-    exitCode: last.exitCode,
-    pdfPath,
-    synctexPath: pdfPath && freshFile(syn, startMs) ? syn : null,
-    logPath: fs.existsSync(log) ? log : null,
-    stdout,
-    stderr,
-    durationMs: Date.now() - startMs,
-    cancelled: state.cancelled,
-    runs,
-    mode,
-  };
+  return result();
 }
 
 module.exports = { findTectonic, downloadTectonic, compile, cancelCompile, _assetSuffix, _auxSuspect: auxSuspect, _missingFile: missingFile, _errorLines: errorLines };

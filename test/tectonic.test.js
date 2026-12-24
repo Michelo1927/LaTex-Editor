@@ -138,3 +138,58 @@ test('compile reports spawn failure without throwing', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Motore finto a più passate: l'aux della volta prima è 'a', quello nuovo è FAKE_AUX.
+const FAKE_AUX = `
+const fs = require('fs'), path = require('path');
+const a = process.argv.slice(2), out = a[a.indexOf('--outdir') + 1];
+fs.appendFileSync(path.join(out, '..', 'passate.txt'), 'x');
+fs.writeFileSync(path.join(out, 'main.aux'), process.env.FAKE_AUX);
+fs.writeFileSync(path.join(out, 'main.pdf'), '%PDF');
+`;
+
+async function multiPass(aux, opts) {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'main.js'), FAKE_AUX);
+  fs.mkdirSync(path.join(dir, 'out', '.prev'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'out', '.prev', 'main.aux'), 'a');
+  const passes = () => fs.readFileSync(path.join(dir, 'passate.txt'), 'utf8').length;
+  const seen = [];
+  process.env.FAKE_AUX = aux;
+  try {
+    const r = await compile({
+      tectonicPath: process.execPath, projectDir: dir, mainFile: 'main.js', outDir: 'out', partialMinMs: 0,
+      onPartial: async (p) => {
+        if (opts.cancel) cancelCompile();
+        await new Promise((ok) => setTimeout(ok, 300));
+        seen.push({ ok: p.ok, pdf: !!p.pdfPath, passes: passes() });
+      },
+      ...opts,
+    });
+    return { r, seen, passes: passes(), prev: fs.readFileSync(path.join(dir, 'out', '.prev', 'main.aux'), 'utf8') };
+  } finally {
+    delete process.env.FAKE_AUX;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('onPartial: PDF dopo la prima passata, e la seconda aspetta che sia stato letto', async () => {
+  const { r, seen, passes } = await multiPass('b', {});
+  assert.deepStrictEqual(seen, [{ ok: true, pdf: true, passes: 1 }]);
+  assert.strictEqual(passes, 2);
+  assert.ok(r.ok && r.runs === 2);
+});
+
+test('onPartial: non serve se basta una passata o se la prima è veloce', async () => {
+  assert.deepStrictEqual((await multiPass('a', {})).seen, []);
+  const veloce = await multiPass('b', { partialMinMs: 60000 });
+  assert.deepStrictEqual(veloce.seen, []);
+  assert.strictEqual(veloce.passes, 2);
+});
+
+test('onPartial: se si annulla la seconda passata non parte, ma la prossima volta si riparte da lì', async () => {
+  const { r, passes, prev } = await multiPass('b', { cancel: true });
+  assert.strictEqual(r.cancelled, true);
+  assert.strictEqual(passes, 1);
+  assert.strictEqual(prev, 'b');
+});

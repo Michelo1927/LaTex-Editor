@@ -1022,13 +1022,18 @@ async function compile(opts = {}) {
   const project = state.project;
   if (!project) return;
   clearTimeout(autoTimer);
-  if (state.compiling) {
+  if (state.compiling || state.refining) {
     state.pendingCompile = { clean: !!(opts.clean || state.pendingCompile?.clean) };
+    // Il PDF è già aggiornato: inutile finire indice e riferimenti di un testo ormai cambiato.
+    if (state.refining) api.compile.cancel();
     return;
   }
+  const run = { project, partial: null, shown: null };
+  state.run = run;
   setCompiling(true);
   await saveAll();
   if (state.project !== project) {
+    state.run = null;
     setCompiling(false);
     runPendingCompile();
     return;
@@ -1038,8 +1043,9 @@ async function compile(opts = {}) {
   let res;
   try {
     res = await api.compile.run(opts.clean ? { clean: true } : {});
+    await run.shown;
   } catch (e) {
-    setCompiling(false);
+    endRun();
     if (state.project === project) {
       setStatus('Errore di compilazione', 'err');
       toast(errMsg(e), 'error');
@@ -1047,7 +1053,7 @@ async function compile(opts = {}) {
     runPendingCompile();
     return;
   }
-  setCompiling(false);
+  endRun();
   if (state.project !== project) {
     // Intanto si è aperto un altro progetto: questo risultato non lo riguarda.
     if (!state.project) setStatus('Pronto');
@@ -1062,30 +1068,15 @@ async function compile(opts = {}) {
     return;
   }
   if (res.cancelled) {
-    setStatus('Compilazione interrotta');
+    if (run.partial) setStatus(`Compilato in ${seconds(run.partial)} s · indice e riferimenti da aggiornare`, 'ok');
+    else setStatus('Compilazione interrotta');
   } else if (res.error) {
     setStatus(res.error, 'err');
     toast(res.error, 'error');
   } else {
-    state.diagnostics = res.diagnostics || [];
-    state.rawOutput = res.output || state.rawOutput;
-    state.rawLog = res.log || '';
-    renderLog();
-    applyDiagnosticsToEditor();
+    if (!(await showResult(res))) return;
     const nErr = state.diagnostics.filter((d) => d.severity === 'error').length;
-    const secs = ((res.durationMs || 0) / 1000).toFixed(1);
-    if (res.pdf) {
-      const viewer = pdf; // cambia se si apre un altro progetto durante il caricamento
-      try {
-        await viewer.load(res.pdf, { keepPosition: true });
-        if (viewer !== pdf) return;
-        state.hasPdf = true;
-        $('pdf-empty').hidden = true;
-      } catch (e) {
-        if (viewer !== pdf) return;
-        toast('PDF non leggibile: ' + errMsg(e), 'error');
-      }
-    }
+    const secs = seconds(res);
     const passes = res.runs > 1 ? ` · ${res.runs} esecuzioni` : '';
     $('status-compile').textContent = `Ultima compilazione: ${new Date().toLocaleTimeString('it-IT')} · ${secs} s${passes}`;
     if (res.ok && !nErr) {
@@ -1096,6 +1087,51 @@ async function compile(opts = {}) {
     }
   }
   runPendingCompile();
+}
+
+const seconds = (res) => ((res.durationMs || 0) / 1000).toFixed(1);
+
+function endRun() {
+  state.run = null;
+  state.refining = false;
+  setCompiling(false);
+}
+
+/** Mostra avvisi e PDF di una compilazione; false se intanto si è aperto un altro progetto. */
+async function showResult(res) {
+  state.diagnostics = res.diagnostics || [];
+  state.rawOutput = res.output || state.rawOutput;
+  state.rawLog = res.log || '';
+  renderLog();
+  applyDiagnosticsToEditor();
+  if (!res.pdf) return true;
+  const viewer = pdf; // cambia se si apre un altro progetto durante il caricamento
+  try {
+    await viewer.load(res.pdf, { keepPosition: true });
+    if (viewer !== pdf) return false;
+    state.hasPdf = true;
+    $('pdf-empty').hidden = true;
+  } catch (e) {
+    if (viewer !== pdf) return false;
+    toast('PDF non leggibile: ' + errMsg(e), 'error');
+  }
+  return true;
+}
+
+// Dopo la prima passata un riferimento nuovo risulta sempre indefinito: lo dirà semmai l'ultima.
+const TRANSIENT_RE = /undefined|may have changed|rerun/i;
+
+/** Prima passata finita: si vede già il PDF, le altre continuano in secondo piano. */
+function onPartialResult(res) {
+  const run = state.run;
+  if (!run || state.project !== run.project || res.dir !== run.project.dir) return;
+  run.partial = res;
+  state.refining = true;
+  setCompiling(false);
+  setStatus(`Compilato in ${seconds(res)} s · aggiorno indice e riferimenti…`, 'ok');
+  const diagnostics = (res.diagnostics || []).filter((d) => d.severity === 'error' || !TRANSIENT_RE.test(d.message));
+  run.shown = showResult({ ...res, diagnostics });
+  if (state.pendingCompile) api.compile.cancel(); // nel frattempo il testo è cambiato
 }
 
 function runPendingCompile() {
@@ -1859,6 +1895,7 @@ async function init() {
     await refreshTree();
     await syncFromDisk(names || allFiles());
   });
+  api.compile.onPartial(onPartialResult);
   api.compile.onOutput((chunk) => {
     state.rawOutput += chunk;
     if (!$('log-raw').hidden) $('log-raw').textContent = state.rawOutput;

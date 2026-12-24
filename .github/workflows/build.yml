@@ -14,9 +14,9 @@ jobs:
       # macOS solo per i tag di versione (e per le build lanciate a mano): se il
       # push su main e quello del tag chiedono un runner macOS insieme, uno dei
       # due può restare in coda finché GitHub non lo annulla (succede dopo 15
-      # minuti), e senza tutte le build la Release non viene pubblicata.
+      # minuti). Per lo stesso motivo non si usa macos-latest, che è il più affollato.
       matrix:
-        include: ${{ fromJSON((startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && '[{"os":"windows-latest","name":"windows"},{"os":"macos-latest","name":"macos"},{"os":"ubuntu-latest","name":"linux"}]' || '[{"os":"windows-latest","name":"windows"},{"os":"ubuntu-latest","name":"linux"}]') }}
+        include: ${{ fromJSON((startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && '[{"os":"windows-latest","name":"windows"},{"os":"macos-15","name":"macos"},{"os":"ubuntu-latest","name":"linux"}]' || '[{"os":"windows-latest","name":"windows"},{"os":"ubuntu-latest","name":"linux"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -59,8 +59,11 @@ jobs:
   # Solo quando si pusha un tag di versione (es. v0.3.0): crea la Release
   # su GitHub e allega gli installer di tutte le piattaforme, più i file
   # latest*.yml e .blockmap che l'app usa per aggiornarsi da sola.
+  # Se GitHub non ha un Mac libero la Release esce lo stesso con Windows e Linux;
+  # più tardi "Re-run failed jobs" compila il Mac e aggiunge il .dmg alla stessa
+  # Release. Senza Windows o Linux invece si ferma al controllo qui sotto.
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: always() && startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -70,6 +73,12 @@ jobs:
         with:
           path: dist-all
           merge-multiple: true
+
+      - name: Installer di Windows e Linux presenti
+        run: |
+          cd dist-all
+          ls *.exe latest.yml *.AppImage *.deb latest-linux.yml
+          ls *.dmg || echo "::warning::Manca il .dmg. Per aggiungerlo - Re-run failed jobs"
 
       - uses: softprops/action-gh-release@v2
         with:

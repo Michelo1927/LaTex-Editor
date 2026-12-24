@@ -358,6 +358,44 @@ module.exports = [
     },
   },
   {
+    // Se servono più passate il PDF si vede già dopo la prima; se intanto si scrive, si riparte subito.
+    nome: 'pdf-early',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': '\\documentclass{article}\n\\begin{document}\nciao\n\\end{document}\n', 'avvisi-finti.txt': 'warning: main.tex:3: Overfull \\hbox (1.0pt too wide)\n' });
+      H.ritardoRifinitura = 2500;
+    },
+    async esegui(H) {
+      const stato = () => H.js(`({ msg: document.getElementById('status-msg').textContent, gira: document.getElementById('btn-compile').classList.contains('running'),
+        coperto: !document.getElementById('pdf-overlay').hidden, pdf: document.getElementById('pdf-page').textContent, log: document.getElementById('log-problems').textContent })`);
+      await H.attendi(`document.getElementById('status-msg').textContent.includes('aggiorno indice')`, 'PDF dopo la prima passata');
+      await H.attendi(`document.getElementById('pdf-page').textContent.includes('/')`, 'PDF visibile');
+      let s = await stato();
+      assert.equal(H.compilazioni[0].finita, false, 'la seconda passata è ancora in corso');
+      assert.ok(!s.gira && !s.coperto, 'il PDF non è coperto e Compila è libero');
+      assert.ok(s.msg.startsWith('Compilato in 30.0 s'), s.msg);
+      assert.ok(s.log.includes('Overfull') && !s.log.includes('undefined'), 'niente falsi "riferimento non definito"');
+      await H.pronto('P', 'documentclass'); // la seconda passata finisce
+      s = await stato();
+      assert.ok(H.compilazioni[0].finita && /^Compilato in [\d.]+ s$/.test(s.msg), s.msg);
+
+      H.ritardoRifinitura = 60000; // non finirebbe mai: chi compila di nuovo non deve aspettarla
+      await H.js(`document.getElementById('btn-compile').click()`);
+      await H.aspetta(async () => H.compilazioni.length === 2 && (await stato()).msg.includes('aggiorno indice'));
+      H.ritardoRifinitura = 0;
+      await H.js(`document.getElementById('btn-compile').click()`);
+      assert.ok(await H.aspetta(() => H.compilazioni.length === 3 && H.compilazioni[2].finita), 'riparte subito');
+      assert.ok(H.compilazioni[1].annullata, 'la rifinitura vecchia è interrotta');
+      assert.ok(await H.aspetta(async () => /^Compilato in [\d.]+ s$/.test((await stato()).msg)), 'esito finale');
+
+      H.ritardoRifinitura = 60000; // interrotta a mano: il PDF resta valido
+      await H.js(`document.getElementById('btn-compile').click()`);
+      await H.aspetta(async () => (await stato()).msg.includes('aggiorno indice'));
+      H.menu('cancel-compile');
+      assert.ok(await H.aspetta(async () => (await stato()).msg.includes('da aggiornare')), 'esito dopo l\'interruzione');
+      assert.equal(H.compilazioni.length, 4);
+    },
+  },
+  {
     // PDF scuro: solo con il tema scuro e la spunta, e senza toccare i colori delle immagini.
     nome: 'dark-pdf',
     prepara(H) { unProgetto(H, { 'main.tex': doc('\\includegraphics{foto}') }); },
