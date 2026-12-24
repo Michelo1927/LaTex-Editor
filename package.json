@@ -1,7 +1,7 @@
 {
   "name": "latex-editor",
   "productName": "LaTeX Editor",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "Editor LaTeX desktop in stile Overleaf, con Tectonic",
   "homepage": "https://github.com/Michelo1927/LaTex-Editor",
   "main": "src/main/main.js",
