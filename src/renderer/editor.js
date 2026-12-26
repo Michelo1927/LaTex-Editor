@@ -262,8 +262,11 @@ export function createEditor(parent, opts) {
     }),
   ];
 
+  /** Nessun file aperto: non ci si scrive (la prima estensione vince, quindi il blocco va davanti). */
+  const emptyState = () => EditorState.create({ doc: '', extensions: [EditorView.editable.of(false), ...extensions()] });
+
   const view = new EditorView({
-    state: EditorState.create({ doc: '', extensions: [...extensions(), EditorView.editable.of(false)] }),
+    state: emptyState(),
     parent,
   });
 
@@ -318,7 +321,7 @@ export function createEditor(parent, opts) {
     closeView() {
       saveCurrentState();
       currentPath = null;
-      view.setState(EditorState.create({ doc: '', extensions: [...extensions(), EditorView.editable.of(false)] }));
+      view.setState(emptyState());
       syncConfig();
     },
     getText(path = currentPath) {

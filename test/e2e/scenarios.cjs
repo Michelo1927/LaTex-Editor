@@ -705,6 +705,32 @@ module.exports = [
     },
   },
   {
+    nome: 'open-file-during-replace',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('gufo'), 'cap.tex': 'gufo del capitolo\n' });
+      const search = require(path.join(H.appDir, 'src', 'main', 'search.js'));
+      const { replaceInProject } = search;
+      search.replaceInProject = async (...a) => { H.iniziata = true; await H.sleep(2000); return replaceInProject(...a); };
+    },
+    async esegui(H) {
+      await H.pronto('P', 'gufo');
+      await H.js(`(() => { window.confirm = () => true; document.querySelector('#sidebar [data-side="search"]').click();
+        const [cerca, metti] = document.querySelectorAll('#side-search .sp-input'); metti.value = 'civetta'; cerca.value = 'gufo'; cerca.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await H.attendi(`/2 risultati/.test(document.querySelector('.sp-status').textContent)`, 'risultati');
+      await H.js(`document.querySelector('#side-search .sp-btn').click()`);
+      assert.ok(await H.aspetta(() => H.iniziata, 2000), 'la sostituzione non è partita');
+      await H.js(`document.querySelector('.tree-item[data-path="cap.tex"]').click()`);
+      await H.attendi(`document.getElementById('current-file').textContent === 'cap.tex'`, 'cap.tex scelto');
+      await H.js(`document.querySelector('#editor .cm-content').focus()`);
+      await H.scrivi('PERSO');
+      assert.ok(!/PERSO/.test(await H.testo()), 'sotto il nome di cap.tex si sta scrivendo in main.tex');
+      await testoEditor(H, 'civetta del capitolo\n', 'cap.tex aperto a sostituzione finita', 5000);
+      await H.sleep(1500);
+      uguale(H.leggi('P/main.tex'), doc('civetta'), 'main.tex');
+      uguale(H.leggi('P/cap.tex'), 'civetta del capitolo\n', 'cap.tex');
+    },
+  },
+  {
     nome: 'replace-skipped-files',
     prepara(H) {
       unProgetto(H, { 'main.tex': doc('gufo'), 'bloccato.tex': 'gufo\n' });
@@ -868,6 +894,21 @@ module.exports = [
       await H.attendi(`/parola/.test(document.querySelector('.hp-diff')?.textContent || '')`, 'confronto caricato');
       const oltre = await H.js(`(() => { const d = document.querySelector('.hp-diff'); return d.scrollWidth - d.clientWidth; })()`);
       uguale(oltre, 0, 'le righe lunghe del confronto devono andare a capo');
+    },
+  },
+  {
+    nome: 'panel-sizes-from-old-version',
+    prepara(H) {
+      const P = H.progetto('P', { 'main.tex': doc('PRINCIPALE') });
+      H.impostazioni({ lastProject: P, recent: [P], layout: { sidebar: 0, pdf: 0, log: 220 }, windowBounds: { x: 0, y: 0, width: 1320, height: 780 } });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      H.win().setContentSize(1300, 750);
+      await H.attendi(`innerWidth > 1200`, 'finestra grande');
+      const largo = (id) => H.js(`document.getElementById('${id}').getBoundingClientRect().width`);
+      uguale(await largo('sidebar'), 240, 'barra laterale salvata a 0');
+      assert.ok(await largo('pdf-pane') > 400, `riquadro del PDF salvato a 0: è largo ${await largo('pdf-pane')} px`);
     },
   },
   {

@@ -193,9 +193,15 @@ const LAYOUTS = {
 const layoutKey = () => (innerWidth < 1100 ? 'layoutSmall' : 'layout');
 let layoutShown = null;
 
+/** Misure dei pannelli per la finestra di adesso. Fino alla 0.3.7 di un pannello nascosto si salvava 0: non vale. */
+function layoutSizes() {
+  const saved = Object.entries(state.settings[layoutShown] || {}).filter(([, size]) => size > 0);
+  return { ...LAYOUTS[layoutShown], ...Object.fromEntries(saved) };
+}
+
 function applyLayout() {
   layoutShown = layoutKey();
-  const l = { ...LAYOUTS[layoutShown], ...state.settings[layoutShown] };
+  const l = layoutSizes();
   $('sidebar').style.width = l.sidebar + 'px';
   $('pdf-pane').style.width = Math.round(l.pdf * 100) + '%';
   $('log-panel').style.height = l.log + 'px';
@@ -209,7 +215,7 @@ function applyStatusInset() {
 
 function saveLayout() {
   const ws = $('workspace').getBoundingClientRect().width;
-  const old = { ...LAYOUTS[layoutShown], ...state.settings[layoutShown] };
+  const old = layoutSizes();
   // Un pannello nascosto misura 0: resta la misura di prima.
   const layout = {
     sidebar: $('sidebar').getBoundingClientRect().width || old.sidebar,
@@ -748,7 +754,10 @@ async function openFile(path) {
     $('editor').hidden = false;
     if (!editor.hasDoc(path)) {
       try {
-        while (rewriting) await rewriting; // il file potrebbe essere riscritto proprio adesso
+        if (rewriting) {
+          editor.closeView(); // intanto si scriverebbe nel file di prima, sotto il nome di questo
+          while (rewriting) await rewriting; // il file potrebbe essere riscritto proprio adesso
+        }
         if (stale()) return;
         const { text, encoding } = await api.fs.open(path, project.dir);
         if (stale()) return;
