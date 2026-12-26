@@ -429,6 +429,7 @@ async function leaveProject() {
 
 async function openProjectData(p) {
   if (!p) return;
+  while (rewriting) await rewriting; // altrimenti saveAll rimanderebbe, e qui sotto l'editor si svuota
   // Ultime lettere scritte nel progetto di prima. Niente await: saveAll fissa subito testo e
   // cartella, e fino a editor.reset() non ne possono arrivare altre.
   saveAll();
@@ -545,6 +546,7 @@ async function openProjectDir(dir) {
 async function closeProject() {
   if (!state.project || !(await leaveProject())) return;
   await api.project.close();
+  while (rewriting) await rewriting;
   saveAll(); // lettere scritte durante la chiusura (testo e cartella si fissano subito)
   clearTimeout(autoTimer);
   tree.cancelRename();
@@ -706,6 +708,8 @@ async function openFile(path) {
     $('editor').hidden = false;
     if (!editor.hasDoc(path)) {
       try {
+        while (rewriting) await rewriting; // il file potrebbe essere riscritto proprio adesso
+        if (stale()) return;
         const { text, encoding } = await api.fs.open(path, project.dir);
         if (stale()) return;
         editor.openDoc(path, text);
@@ -774,6 +778,8 @@ function onDocChange(path, edState, { external = false } = {}) {
 }
 
 let saving = Promise.resolve();
+let saveErrors = 0;
+let rewriting = null; // promessa dell'operazione in corso che riscrive o sposta i file (vedi exclusive)
 
 /**
  * Salva i file modificati, uno alla volta e nell'ordine in cui sono stati chiesti. Testo e cartella
@@ -781,6 +787,8 @@ let saving = Promise.resolve();
  */
 function saveAll() {
   clearTimeout(saveTimer);
+  // Scrivere adesso annullerebbe l'operazione, o ricreerebbe il file con il nome vecchio: si salva appena finisce.
+  if (rewriting) return rewriting.then(saveAll);
   const project = state.project;
   if (!project || !state.dirty.size) return saving;
   const jobs = [...state.dirty].map((path) => ({ path, text: editor.getText(path) })).filter((j) => j.text != null);
@@ -790,6 +798,7 @@ function saveAll() {
     try {
       await api.fs.write(path, text, project.dir);
     } catch (e) {
+      saveErrors++;
       if (state.project === project) state.dirty.add(path);
       toast(`Salvataggio di ${path} non riuscito: ${errMsg(e)}`, 'error');
     }
@@ -804,11 +813,56 @@ function saveAll() {
 }
 
 /**
+ * Esegue run, che riscrive o sposta file del progetto, con tutto salvato e nessun altro che li scrive o li
+ * rilegge. Intanto si può continuare a scrivere nell'editor: quelle modifiche si salvano dopo.
+ * concerned: i file che run sposta o elimina; se non si riescono a salvare si va avanti lo stesso.
+ */
+async function exclusive(run, concerned = () => false) {
+  const project = state.project;
+  const errors = saveErrors;
+  const unsaved = () => [...state.dirty].some((p) => !concerned(p));
+  do {
+    await saveAll();
+    if (!project || state.project !== project) throw new Error('Il progetto è stato chiuso');
+    if (saveErrors !== errors && unsaved()) throw new Error('Operazione annullata: ci sono modifiche che non si riescono a salvare');
+  } while (rewriting || unsaved()); // altre lettere arrivate mentre si salvava
+  let release;
+  rewriting = new Promise((resolve) => { release = resolve; });
+  try {
+    return await run(project);
+  } finally {
+    rewriting = null;
+    release();
+    if (state.dirty.size) saveAll();
+  }
+}
+
+/** Come exclusive, per le operazioni che cambiano il contenuto dei file: aggiorna quelli aperti, anche se falliscono a metà. */
+function rewriteFiles(run) {
+  return exclusive(async (project) => {
+    const before = new Map(editor.paths().map((p) => [p, editor.getText(p)]));
+    editor.trackStart();
+    try {
+      return await run(project);
+    } finally {
+      for (const [p, base] of before) {
+        let text;
+        try { text = await api.fs.read(p, project.dir); } catch { continue; /* file rimosso */ }
+        if (state.project !== project) break;
+        if (text !== base) editor.replaceDoc(p, text, base);
+      }
+      editor.trackEnd();
+    }
+  });
+}
+
+/**
  * Rilegge dal disco i file cambiati fuori dall'app: quelli aperti (anche in schede non attive) e
  * i .tex/.bib dell'indice. names: percorsi cambiati, anche cartelle; null = tutti quelli aperti.
  * Un file con modifiche non ancora scritte non si tocca: vince quello che si sta scrivendo.
  */
 async function syncFromDisk(names) {
+  while (rewriting) await rewriting;
   const project = state.project;
   if (!project) return;
   let paths = editor.paths();
@@ -824,6 +878,10 @@ async function syncFromDisk(names) {
     let text;
     try { text = await api.fs.read(p, project.dir); } catch { continue; /* file rimosso */ }
     if (state.project !== project) return;
+    if (rewriting) { // il testo letto può essere già vecchio: si ricomincia dopo
+      if (indexChanged) scheduleIndex();
+      return syncFromDisk(names);
+    }
     // Modificato nell'editor durante la lettura: il testo letto è già vecchio.
     if (busy(p) || state.revs.get(p) !== rev) continue;
     if (editor.hasDoc(p) && editor.getText(p) !== text) {
@@ -913,21 +971,22 @@ async function importDropped(files, dir) {
 
 async function renamePath(oldRel, newRel) {
   if (oldRel === newRel) return;
-  await saveAll();
+  const moved = (p) => (p === oldRel || p.startsWith(oldRel + '/') ? newRel + p.slice(oldRel.length) : p);
   try {
-    await api.fs.rename(oldRel, newRel);
+    await exclusive(async () => {
+      await api.fs.rename(oldRel, newRel);
+      editor.renameDoc(oldRel, newRel);
+      tabs.rename(oldRel, newRel);
+      // Anche le lettere scritte durante la rinomina vanno salvate con il nome nuovo.
+      state.dirty = new Set([...state.dirty].map(moved));
+      for (const m of [state.sources, state.revs]) {
+        for (const [k, v] of [...m]) if (moved(k) !== k) { m.delete(k); m.set(moved(k), v); }
+      }
+    }, (p) => moved(p) !== p);
   } catch (e) {
     toast(errMsg(e), 'error');
     tree.render();
     return;
-  }
-  editor.renameDoc(oldRel, newRel);
-  tabs.rename(oldRel, newRel);
-  for (const k of [...state.sources.keys()]) {
-    if (k === oldRel || k.startsWith(oldRel + '/')) {
-      state.sources.set(newRel + k.slice(oldRel.length), state.sources.get(k));
-      state.sources.delete(k);
-    }
   }
   const proj = await api.project.current();
   if (proj) {
@@ -949,17 +1008,20 @@ async function removePath(node) {
     buttons: [{ label: 'Annulla', value: false }, { label: 'Elimina', value: true, danger: true, primary: true }],
   });
   if (!ok) return;
-  await saveAll();
+  const under = (p) => p === node.path || p.startsWith(node.path + '/');
+  let next;
   try {
-    await api.fs.remove(node.path);
+    await exclusive(async () => {
+      await api.fs.remove(node.path);
+      next = tabs.remove(node.path);
+      for (const k of [...state.sources.keys()]) if (under(k)) state.sources.delete(k);
+      for (const p of [...state.dirty]) if (under(p)) state.dirty.delete(p); // salvarlo lo ricreerebbe
+      editor.dropDoc(node.path);
+    }, under);
   } catch (e) {
     toast(errMsg(e), 'error');
     return;
   }
-  const under = (p) => p === node.path || p.startsWith(node.path + '/');
-  const next = tabs.remove(node.path);
-  for (const k of [...state.sources.keys()]) if (under(k)) state.sources.delete(k);
-  editor.dropDoc(node.path);
   await refreshTree();
   if (next !== undefined) {
     if (next) await openFile(next);
@@ -1406,22 +1468,6 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-/** Ricarica dal disco i file aperti (dopo sostituzioni o ripristini). */
-async function reloadDocs(files) {
-  for (const f of files || []) {
-    try {
-      const text = await api.fs.read(f, state.project.dir);
-      if (/\.(tex|bib)$/i.test(f)) state.sources.set(f, text);
-      if (editor.hasDoc(f)) {
-        editor.replaceDoc(f, text);
-        state.dirty.delete(f);
-      }
-    } catch { /* file rimosso */ }
-  }
-  scheduleIndex();
-  scheduleAnalysis();
-}
-
 // ================================================================= fase 2: layout
 function setLayout(mode) {
   stopDust();
@@ -1466,26 +1512,29 @@ async function openHistory() {
     list: () => api.history.list(),
     readFile: (id, rel) => api.history.read(id, rel),
     readCurrent: async (rel) => (editor.hasDoc(rel) ? editor.getText(rel) : api.fs.read(rel).catch(() => '')),
-    onRestoreFile: async (id, rel) => {
-      await api.history.restoreFile(id, rel);
-      await refreshTree();
-      await reloadDocs([rel]);
-      toast(`${rel} ripristinato`, 'ok');
-      historyPanel?.refresh();
-      compile();
-    },
-    onRestoreAll: async (id) => {
-      const files = await api.history.restoreAll(id);
-      await refreshTree();
-      await reloadDocs(files);
-      toast(`Ripristinati ${files.length} file`, 'ok');
-      historyPanel?.refresh();
-      compile();
-    },
+    onRestoreFile: (id, rel) => restore(() => api.history.restoreFile(id, rel).then(() => [rel]), () => `${rel} ripristinato`),
+    onRestoreAll: (id) => restore(() => api.history.restoreAll(id), (files) => `Ripristinati ${files.length} file`),
     onLabel: (id, label) => api.history.label(id, label),
     onClose: closeHistory,
   });
-  await historyPanel.refresh();
+  try {
+    await historyPanel.refresh();
+  } catch (e) {
+    closeHistory(); // resterebbe un riquadro vuoto
+    toast('Impossibile leggere la cronologia: ' + errMsg(e), 'error', 9000);
+  }
+}
+
+async function restore(run, message) {
+  try {
+    const files = await rewriteFiles(run);
+    await refreshTree();
+    await syncFromDisk(files);
+    toast(message(files), 'ok');
+    compile();
+  } catch (e) {
+    toast(errMsg(e), 'error', 9000);
+  }
 }
 
 function closeHistory() {
@@ -1505,13 +1554,18 @@ async function labelVersion() {
   });
   if (!label) return;
   await saveAll();
-  await api.history.snapshot(label);
-  toast(`Versione "${label}" salvata`, 'ok');
+  try {
+    await api.history.snapshot(label);
+    toast(`Versione "${label}" salvata`, 'ok');
+  } catch (e) {
+    toast(`Versione "${label}" non salvata: ${errMsg(e)}`, 'error', 9000);
+  }
 }
 
 // ================================================================= fase 2: Zotero
 async function zoteroCite() {
-  if (!state.project) return;
+  const project = state.project;
+  if (!project) return;
   const path = editor.currentPath;
   if (!path || !/\.tex$/i.test(path)) {
     toast('Apri un file .tex per inserire una citazione', 'info');
@@ -1521,14 +1575,13 @@ async function zoteroCite() {
     const st = await api.zotero.status();
     if (!st.running) throw new Error('Zotero non è aperto. Avvialo e riprova.');
     if (!st.betterBibtex) throw new Error('Per inserire citazioni serve il plugin Better BibTeX in Zotero.');
-    await saveAll(); // le voci si aggiungono al .bib su disco
     setStatus('Scegli i riferimenti nella finestra di Zotero…');
-    const r = await api.zotero.cite();
-    if (!r.keys.length) { setStatus('Nessuna citazione scelta'); return; }
+    const { keys, bib } = await api.zotero.pick();
+    if (state.project !== project) throw new Error('Citazione non inserita: intanto è stato aperto un altro progetto.');
+    if (!keys.length) { setStatus('Nessuna citazione scelta'); return; }
+    const r = await mergeBib(bib);
     if (editor.currentPath !== path) await openFile(path);
-    editor.insertText(`\\cite{${r.keys.join(',')}}`);
-    await reloadDocs([r.bibFile]);
-    await refreshTree();
+    editor.insertText(`\\cite{${keys.join(',')}}`);
     setStatus(r.added.length ? `Aggiunte ${r.added.length} voci a ${r.bibFile}` : 'Citazione inserita', 'ok');
   } catch (e) {
     setStatus('Zotero non disponibile', 'err');
@@ -1536,8 +1589,17 @@ async function zoteroCite() {
   }
 }
 
+/** Aggiunge al .bib su disco le voci arrivate da Zotero. */
+async function mergeBib(bib) {
+  const r = await rewriteFiles((project) => api.zotero.merge(bib, project.dir));
+  await refreshTree();
+  await syncFromDisk([r.bibFile]);
+  return r;
+}
+
 async function zoteroLibrary() {
-  if (!state.project) return;
+  const project = state.project;
+  if (!project) return;
   const ok = await modal({
     title: 'Importa la libreria di Zotero',
     body: 'Le voci della tua libreria Zotero che mancano verranno aggiunte al file .bib del progetto (references.bib se esiste). Le voci già presenti non vengono modificate.',
@@ -1545,11 +1607,10 @@ async function zoteroLibrary() {
   });
   if (!ok) return;
   try {
-    await saveAll();
     setStatus('Importazione da Zotero…');
-    const r = await api.zotero.library();
-    await reloadDocs([r.bibFile]);
-    await refreshTree();
+    const bib = await api.zotero.library();
+    if (state.project !== project) throw new Error('Libreria non importata: intanto è stato aperto un altro progetto.');
+    const r = await mergeBib(bib);
     setStatus(`${r.added.length} nuove voci in ${r.bibFile}`, 'ok');
     toast(`Importate ${r.added.length} nuove voci in ${r.bibFile}`, 'ok');
   } catch (e) {
@@ -1824,9 +1885,8 @@ async function init() {
   searchPanel = new SearchPanel($('side-search'), {
     search: async (opts) => { await saveAll(); return api.search.run(opts); },
     replaceAll: async (opts) => {
-      await saveAll();
-      const r = await api.search.replace(opts);
-      await reloadDocs(r.files);
+      const r = await rewriteFiles(() => api.search.replace(opts));
+      await syncFromDisk(r.files);
       if (r.count) compile();
       return r;
     },

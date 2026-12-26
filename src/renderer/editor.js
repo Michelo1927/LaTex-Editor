@@ -21,6 +21,7 @@ import katex from 'katex';
 import { latexCompletionSource } from './completion.js';
 import { findMathAt } from './mathpreview.js';
 import { minimalChange } from './diff.js';
+import { rebase } from './rebase.js';
 
 const lightTheme = EditorView.theme({
   '&': { backgroundColor: '#ffffff', color: '#1f2328' },
@@ -168,6 +169,7 @@ export function createEditor(parent, opts) {
   let isDark = dark;
   let size = fontSize;
   let currentPath = null;
+  let written = null; // path -> ChangeSet di quello che si scrive (vedi trackStart)
   const states = new Map(); // path -> EditorState
   const diagnostics = new Map(); // path -> [{line, severity, message}]
 
@@ -247,6 +249,7 @@ export function createEditor(parent, opts) {
     }),
     EditorView.updateListener.of((u) => {
       if (u.docChanged && currentPath) {
+        if (written) written.set(currentPath, written.get(currentPath)?.compose(u.changes) ?? u.changes);
         // external: testo riletto dal disco, quindi non c'è niente da salvare.
         onChange(currentPath, u.state, { external: u.transactions.every((t) => !t.docChanged || t.isUserEvent('external')) });
       }
@@ -324,11 +327,19 @@ export function createEditor(parent, opts) {
     },
     /** File con uno stato in memoria (anche con la scheda chiusa). */
     paths: () => [...new Set([...states.keys(), ...(currentPath ? [currentPath] : [])])],
-    /** Allinea il contenuto a quello su disco cambiando solo la parte diversa: cursore e Annulla restano. */
-    replaceDoc(path, text) {
+    /** Da qui a trackEnd() tiene conto di quello che si scrive, per replaceDoc(path, text, base). */
+    trackStart() { written = new Map(); },
+    trackEnd() { written = null; },
+    /**
+     * Allinea il contenuto a quello su disco cambiando solo la parte diversa: cursore e Annulla restano.
+     * base: il testo che c'era a trackStart(); quello scritto dopo nell'editor resta.
+     */
+    replaceDoc(path, text, base = null) {
       const state = path === currentPath ? view.state : states.get(path);
-      const changes = state && minimalChange(state.doc.toString(), text);
-      if (!changes) return;
+      if (!state) return;
+      const mine = base != null && written?.get(path);
+      const changes = mine ? rebase(mine, base, text) : minimalChange(state.doc.toString(), text);
+      if (!changes || changes.empty) return;
       const tr = { changes, userEvent: 'external' };
       if (path === currentPath) view.dispatch(tr);
       else states.set(path, state.update(tr).state);

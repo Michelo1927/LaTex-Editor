@@ -604,6 +604,144 @@ module.exports = [
     },
   },
   {
+    nome: 'zotero-other-project',
+    prepara(H) {
+      dueProgetti(H);
+      const zotero = require(path.join(H.appDir, 'src', 'main', 'zotero.js'));
+      zotero.status = async () => ({ running: true, betterBibtex: true });
+      // Il selettore di Zotero resta aperto finché la prova non sceglie.
+      zotero.pickCitation = () => new Promise((scegli) => { H.scegli = () => scegli({ keys: ['rossi'], bib: '@article{rossi,\n  title = {X}\n}\n' }); });
+    },
+    async esegui(H) {
+      await H.pronto('A', 'TESTO DI A');
+      H.menu('zotero-cite');
+      assert.ok(await H.aspetta(() => H.scegli, 3000), 'il selettore di Zotero non si è aperto');
+      H.apri(H.dir('B'));
+      await H.pronto('B', 'TESTO DI B');
+      H.scegli();
+      await H.attendi(`[...document.querySelectorAll('.toast')].some(t => /altro progetto/.test(t.textContent))`, 'avviso che la citazione non è stata inserita');
+      await H.sleep(1000);
+      uguale(await H.testo(), doc('TESTO DI B'), "l'editor del progetto B non deve cambiare");
+      for (const p of ['A', 'B']) assert.ok(!H.esiste(`${p}/references.bib`), `in ${p} non deve comparire references.bib`);
+      // Senza cambiare progetto la citazione e la voce arrivano dove devono.
+      H.scegli = null;
+      H.menu('zotero-cite');
+      await H.aspetta(() => H.scegli, 3000);
+      H.scegli();
+      assert.ok(await H.aspetta(() => /\\cite\{rossi\}/.test(H.leggi('B/main.tex')) && H.esiste('B/references.bib'), 4000), 'citazione e voce devono arrivare in B');
+    },
+  },
+  {
+    nome: 'restore-needs-backup',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('PRIMA') });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRIMA');
+      await H.js(`api.history.snapshot('Consegna')`);
+      const [{ id }] = await H.js('api.history.list()');
+      H.scrivifile('P/main.tex', doc('DOPO'));
+      await testoEditor(H, doc('DOPO'), 'testo riletto dal disco');
+      // La cronologia si legge ma non si può più scrivere: la versione di adesso andrebbe persa.
+      const { rename } = fs.promises;
+      fs.promises.rename = async (da, a) => { if (/index\.json$/.test(a)) throw new Error('bloccato'); return rename(da, a); };
+      const errore = await H.js(`api.history.restoreFile(${JSON.stringify(id)}, 'main.tex').then(() => '', (e) => e.message)`);
+      assert.match(errore, /Non ho ripristinato niente/);
+      uguale(H.leggi('P/main.tex'), doc('DOPO'), 'il file non deve cambiare');
+      fs.promises.rename = rename;
+      await H.js(`api.history.restoreFile(${JSON.stringify(id)}, 'main.tex')`);
+      await suDisco(H, 'P/main.tex', doc('PRIMA'), 'ripristino riuscito');
+    },
+  },
+  {
+    nome: 'switch-during-replace',
+    prepara(H) {
+      H.progetto('A', { 'main.tex': doc('Il gatto.') });
+      H.progetto('B', { 'main.tex': doc('TESTO DI B') });
+      H.impostazioni({ lastProject: H.dir('A'), recent: [H.dir('A'), H.dir('B')] });
+      H.fermi = {};
+      const { ipcMain } = require('electron');
+      const handle = ipcMain.handle.bind(ipcMain);
+      const ferma = (canale) => new Promise((via) => { H.fermi[canale] = via; });
+      ipcMain.handle = (canale, fn) => handle(canale, async (...a) => {
+        if (H.frena && canale === 'project:open') await ferma(canale);
+        const r = await fn(...a);
+        if (H.frena && canale === 'search:replace') await ferma(canale);
+        return r;
+      });
+    },
+    async esegui(H) {
+      await H.pronto('A', 'Il gatto.');
+      await H.js(`window.confirm = () => true; document.querySelector('[data-side="search"]').click()`);
+      await H.js(`(() => { const [q, r] = document.querySelectorAll('#side-search .sp-input');
+        for (const [e, v] of [[q, 'gatto'], [r, 'cane']]) { e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); } })()`);
+      await H.attendi(`!document.querySelector('#side-search .sp-btn').disabled`, 'risultati da sostituire');
+      H.frena = true;
+      H.apri(H.dir('B'));
+      assert.ok(await H.aspetta(() => H.fermi['project:open'], 3000), 'B non si sta aprendo');
+      await H.js(`document.querySelector('#side-search .sp-btn').click()`);
+      assert.ok(await H.aspetta(() => H.fermi['search:replace'], 3000), 'la sostituzione non è partita');
+      await H.scrivi('ULTIMA ');
+      H.fermi['project:open']();
+      await H.sleep(500);
+      H.fermi['search:replace']();
+      await H.pronto('B', 'TESTO DI B');
+      assert.ok(await H.aspetta(() => /ULTIMA/.test(H.leggi('A/main.tex')), 3000), 'le lettere scritte in A sono andate perse');
+      assert.match(H.leggi('A/main.tex'), /Il cane\./);
+      uguale(H.leggi('B/main.tex'), doc('TESTO DI B'), 'B non deve cambiare');
+    },
+  },
+  {
+    nome: 'history-unreadable',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('TESTO') });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'TESTO');
+      const { readFile } = fs.promises;
+      fs.promises.readFile = async (f, ...a) => {
+        if (/index\.json$/.test(f)) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+        return readFile(f, ...a);
+      };
+      const avviso = (re) => `[...document.querySelectorAll('.toast')].some(t => ${re}.test(t.textContent))`;
+      H.menu('history-label');
+      await H.attendi(`!!document.querySelector('.modal input')`, 'finestra dell\'etichetta');
+      await H.js(`(() => { document.querySelector('.modal input').value = 'Consegna';
+        [...document.querySelectorAll('.modal button')].find(b => b.textContent === 'Salva versione').click(); })()`);
+      await H.attendi(avviso('/Consegna. non salvata/'), 'avviso che la versione non è stata salvata', 4000);
+      H.menu('history');
+      await H.attendi(avviso('/Impossibile leggere la cronologia/'), 'avviso che la cronologia non si legge', 4000);
+      assert.ok(await H.js(`document.getElementById('history-view').hidden`), 'non deve restare un riquadro vuoto');
+    },
+  },
+  {
+    nome: 'delete-unsavable',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('PRINCIPALE'), 'capitolo.tex': 'CAP\n' });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      // Mai il Cestino vero: se il finto non prende posto la prova si ferma qui.
+      const cestino = async (f) => fs.rmSync(f);
+      H.shell.trashItem = cestino;
+      assert.equal(H.shell.trashItem, cestino);
+      const { writeFile } = fs.promises;
+      fs.promises.writeFile = async (f, ...a) => {
+        if (/capitolo/.test(f)) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+        return writeFile(f, ...a);
+      };
+      await H.js(`document.querySelector('.tree-item[data-path="capitolo.tex"]').click()`);
+      await H.attendi(`[...document.querySelectorAll('.cm-line')].some(l => l.textContent === 'CAP')`, 'capitolo aperto');
+      await H.scrivi('X');
+      await menuAlbero(H, 'capitolo.tex', 'Elimina');
+      await H.attendi(`[...document.querySelectorAll('.modal button')].some(b => b.textContent === 'Elimina')`, 'conferma');
+      await H.js(`[...document.querySelectorAll('.modal button')].find(b => b.textContent === 'Elimina').click()`);
+      assert.ok(await H.aspetta(() => !H.esiste('P/capitolo.tex'), 4000), 'il file che non si salva si deve poter eliminare');
+      await H.sleep(1500);
+      assert.ok(!H.esiste('P/capitolo.tex'), 'il file eliminato non deve ricomparire');
+    },
+  },
+  {
     nome: 'single-instance',
     prepara(H) {
       unProgetto(H, { 'main.tex': doc('PRINCIPALE') });

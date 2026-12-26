@@ -69,6 +69,38 @@ export function minimalChange(a, b) {
   return { from, to: a.length - end, insert: b.slice(from, b.length - end) };
 }
 
+const LINES = /[^\n]*\n|[^\n]+$/g;
+const WORDS = /[\p{L}\p{N}]+|[^]/gu;
+
+/**
+ * Modifiche { from, to, insert } che trasformano a in b, le più piccole possibili: prima per righe, poi per parole
+ * dentro le righe diverse. Così chi le combina con altre (rebase.js) non tocca il testo rimasto uguale in mezzo.
+ */
+export function changesBetween(a, b, levels = [LINES, WORDS]) {
+  if (a === b) return [];
+  const [level, ...finer] = levels;
+  const pa = level && (a.match(level) || []);
+  const pb = level && (b.match(level) || []);
+  const ops = level && myers(pa, pb);
+  if (!ops) return [minimalChange(a, b)];
+  const out = [];
+  let at = 0; // posizione in a
+  let del = '';
+  let ins = '';
+  const flush = () => {
+    const start = at - del.length;
+    for (const c of changesBetween(del, ins, finer)) out.push({ from: start + c.from, to: start + c.to, insert: c.insert });
+    del = ins = '';
+  };
+  for (const [op, i] of ops) {
+    if (op === '=') { flush(); at += pa[i].length; }
+    else if (op === '-') { del += pa[i]; at += pa[i].length; }
+    else ins += pb[i];
+  }
+  flush();
+  return out;
+}
+
 export function diffLines(aText, bText) {
   const a = toLines(aText);
   const b = toLines(bText);

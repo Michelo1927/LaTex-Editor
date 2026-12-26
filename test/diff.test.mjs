@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert';
-import { diffLines, minimalChange } from '../src/renderer/diff.js';
+import { changesBetween, diffLines, minimalChange } from '../src/renderer/diff.js';
 
 const summary = (d) => d.map((r) => (r.type === 'same' ? ' ' : r.type === 'add' ? '+' : '-') + r.text).join('|');
 
@@ -59,4 +59,13 @@ test('minimalChange: cambia solo la parte diversa', () => {
   assert.deepEqual(minimalChange('abXcd', 'abYYcd'), { from: 2, to: 3, insert: 'YY' });
   const cases = ['', 'a', 'aa', 'aaa', 'aba', 'abab', 'riga 1\nriga 2\n', 'riga 1\nriga 1\nriga 2\n', 'x\u{1D6FC}y', 'x\u{1D6FD}y'];
   for (const a of cases) for (const b of cases) assert.equal(apply(a, minimalChange(a, b)), b);
+});
+
+test('changesBetween: una modifica per ogni gruppo di righe diverse', () => {
+  const apply = (a, changes) => [...changes].reverse().reduce((t, c) => t.slice(0, c.from) + c.insert + t.slice(c.to), a);
+  const a = 'uno\ndue\ntre\nquattro\ncinque';
+  const b = 'uno!\ndue\ntre\nquattro\nsei\ncinque\n';
+  assert.deepStrictEqual(changesBetween(a, b)[0], { from: 3, to: 3, insert: '!' });
+  assert.deepStrictEqual(changesBetween(a, a), []);
+  for (const [x, y] of [[a, b], [b, a], ['', a], [a, ''], ['a\n\n\nb', 'a\n\nb\n'], ['a', 'a\n']]) assert.strictEqual(apply(x, changesBetween(x, y)), y);
 });

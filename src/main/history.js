@@ -46,6 +46,8 @@ function safeJoin(projectDir, rel) {
 function createHistory({ storeDir }) {
   const blobDir = path.join(storeDir, 'blobs');
   const indexPath = path.join(storeDir, 'index.json');
+  const prevPath = path.join(storeDir, 'index.prec.json'); // l'indice di prima, se quello attuale si rovina
+  const DAMAGED = /^index\.rovinato-\d+\.json$/;
   let queue = Promise.resolve();
 
   function serialize(fn) {
@@ -54,16 +56,34 @@ function createHistory({ storeDir }) {
     return run;
   }
 
-  async function loadIndex() {
+  // Parsed index (oldest version first), null if missing, undefined if damaged. A file that is there but can't be
+  // read throws: treating it as empty would then overwrite every version it lists.
+  async function parseIndex(file) {
+    let text;
     try {
-      const data = JSON.parse(await fs.promises.readFile(indexPath, 'utf8'));
-      if (data && Array.isArray(data.versions)) return data; // oldest first
-    } catch (e) { /* missing or corrupt */ }
-    return { versions: [] };
+      text = await fs.promises.readFile(file, 'utf8');
+    } catch (e) {
+      if (e.code === 'ENOENT') return null;
+      throw e;
+    }
+    try {
+      const data = JSON.parse(text);
+      if (Array.isArray(data?.versions)) return data;
+    } catch (e) { /* damaged */ }
+    return undefined;
+  }
+
+  async function loadIndex() {
+    const index = await parseIndex(indexPath);
+    if (index) return index;
+    // Damaged: keep it aside (prune then leaves the contents alone) and go on from the previous one.
+    if (index === undefined) await fs.promises.rename(indexPath, path.join(storeDir, `index.rovinato-${Date.now()}.json`));
+    return (await parseIndex(prevPath)) || { versions: [] };
   }
 
   async function saveIndex(index) {
     await fs.promises.mkdir(storeDir, { recursive: true });
+    await fs.promises.copyFile(indexPath, prevPath).catch(() => {}); // the first time there is none
     const tmp = indexPath + '.' + process.pid + '.' + Date.now() + '.tmp';
     await fs.promises.writeFile(tmp, JSON.stringify(index));
     await fs.promises.rename(tmp, indexPath);
@@ -100,6 +120,7 @@ function createHistory({ storeDir }) {
   }
 
   async function gc(index) {
+    if ((await fs.promises.readdir(storeDir)).some((n) => DAMAGED.test(n))) return; // it may list other contents
     const used = new Set();
     for (const v of index.versions) for (const h of Object.values(v.files)) used.add(h);
     let names = [];
@@ -119,19 +140,23 @@ function createHistory({ storeDir }) {
     return id;
   }
 
-  function snapshot(projectDir, relFiles, { label = null, auto = true } = {}) {
+  // required: files about to be overwritten. If one can't be stored the snapshot fails instead of skipping it.
+  function snapshot(projectDir, relFiles, { label = null, auto = true, required = [] } = {}) {
     return serialize(async () => {
       const index = await loadIndex();
       const files = {};
       const blobs = new Map();
-      for (const rel of relFiles || []) {
+      const needed = new Set(required);
+      for (const rel of new Set([...(relFiles || []), ...needed])) {
         let buf;
         try {
           const full = safeJoin(projectDir, rel);
           const st = await fs.promises.stat(full);
+          if (st.size > MAX_FILE_SIZE && needed.has(rel)) throw new Error(`${rel} è troppo grande`);
           if (!st.isFile() || st.size > MAX_FILE_SIZE) continue;
           buf = await fs.promises.readFile(full);
         } catch (e) {
+          if (needed.has(rel) && e.code !== 'ENOENT') throw e;
           continue;
         }
         if (buf.length > MAX_FILE_SIZE) continue;
@@ -164,6 +189,11 @@ function createHistory({ storeDir }) {
   async function findVersion(id) {
     const index = await loadIndex();
     return { index, version: index.versions.find((v) => v.id === id) || null };
+  }
+
+  /** Files of a version. */
+  function fileNames(id) {
+    return serialize(async () => Object.keys((await findVersion(id)).version?.files || {}));
   }
 
   function readFile(id, rel) {
@@ -215,7 +245,7 @@ function createHistory({ storeDir }) {
     });
   }
 
-  return { snapshot, list, readFile, setLabel, restoreFile, restoreAll };
+  return { snapshot, list, fileNames, readFile, setLabel, restoreFile, restoreAll };
 }
 
 module.exports = { createHistory };

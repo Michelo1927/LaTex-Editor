@@ -82,8 +82,9 @@ contextBridge.exposeInMainWorld('api', {
   },
   zotero: {
     status: () => invoke('zotero:status'),
-    cite: (bibRel) => invoke('zotero:cite', bibRel),
-    library: (bibRel) => invoke('zotero:library', bibRel),
+    pick: () => invoke('zotero:pick'),
+    library: () => invoke('zotero:library'),
+    merge: (bib, dir) => invoke('zotero:merge', bib, dir),
   },
   settings: {
     get: () => invoke('settings:get'),

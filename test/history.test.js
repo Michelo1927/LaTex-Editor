@@ -138,3 +138,42 @@ test('index persists across instances', async () => {
   assert.strictEqual((await again.list())[0].id, v.id);
   assert.strictEqual(await again.readFile(v.id, 'a.tex'), 'persist');
 });
+
+test('un indice rovinato non fa perdere le versioni', async () => {
+  const { proj, store, hist } = setup();
+  write(proj, 'main.tex', 'uno');
+  await hist.snapshot(proj, ['main.tex'], { label: 'Consegna', auto: false });
+  write(proj, 'main.tex', 'due');
+  await hist.snapshot(proj, ['main.tex']);
+  const index = path.join(store, 'index.json');
+  const damaged = fs.readFileSync(index, 'utf8').slice(0, 40);
+  fs.writeFileSync(index, damaged);
+  write(proj, 'main.tex', 'tre');
+  await hist.snapshot(proj, ['main.tex']);
+  const list = await hist.list();
+  assert.ok(list.some((v) => v.label === 'Consegna'), 'la versione con etichetta deve esserci ancora');
+  assert.strictEqual(await hist.readFile(list[0].id, 'main.tex'), 'tre');
+  const aside = fs.readdirSync(store).filter((f) => f.startsWith('index.rovinato-'));
+  assert.strictEqual(aside.length, 1);
+  assert.strictEqual(fs.readFileSync(path.join(store, aside[0]), 'utf8'), damaged);
+});
+
+test('un indice che c\'è ma non si legge non viene riscritto', async () => {
+  const { proj, store, hist } = setup();
+  fs.mkdirSync(path.join(store, 'index.json'), { recursive: true }); // leggerlo dà un errore che non è "manca"
+  write(proj, 'main.tex', 'uno');
+  await assert.rejects(hist.snapshot(proj, ['main.tex']));
+  await assert.rejects(hist.list());
+});
+
+test('prima di un ripristino: se un file da sostituire non si può salvare la versione fallisce', async () => {
+  const { proj, hist } = setup();
+  write(proj, 'main.tex', 'uno');
+  const v = await hist.snapshot(proj, ['main.tex']);
+  assert.deepStrictEqual(await hist.fileNames(v.id), ['main.tex']);
+  write(proj, 'main.tex', Buffer.alloc(5 * 1024 * 1024 + 1, 'a'));
+  assert.strictEqual((await hist.snapshot(proj, ['main.tex'])).changed.removed.length, 1); // senza required si salta
+  await assert.rejects(hist.snapshot(proj, ['main.tex'], { required: ['main.tex'] }), /troppo grande/);
+  fs.rmSync(path.join(proj, 'main.tex'));
+  await assert.doesNotReject(hist.snapshot(proj, [], { required: ['main.tex'] })); // cancellato: niente da perdere
+});

@@ -134,6 +134,17 @@ async function flushRenderer(timeoutMs = 10000) {
   }
 }
 
+const historyDir = (dir) => path.join(app.getPath('userData'), 'history', dirHash(dir));
+
+/** La cronologia sta sotto il percorso del progetto: se il progetto cambia nome deve seguirlo. */
+async function moveHistory(from, to) {
+  const [src, dest] = [historyDir(from), historyDir(to)];
+  if (src === dest || !fs.existsSync(src)) return;
+  // Versioni di un vecchio progetto che stava in quel percorso: si mettono da parte, non si mescolano.
+  if (fs.existsSync(dest)) await fs.promises.rename(dest, `${dest}-${Date.now()}`);
+  await fs.promises.rename(src, dest);
+}
+
 function dirHash(dir) {
   return crypto.createHash('sha1').update(path.resolve(dir).toLowerCase()).digest('hex').slice(0, 12);
 }
@@ -150,19 +161,24 @@ let lastSnapshot = 0;
 let snapTimer = null;
 const SNAP_INTERVAL = 2 * 60 * 1000;
 
-async function snapshotNow(opts = {}) {
+async function takeSnapshot(opts = {}) {
   if (!current || !history) return null;
   clearTimeout(snapTimer);
   snapTimer = null;
   const { dir } = current; // il progetto può cambiare mentre si aspetta
   const store = history;
+  const files = project.flattenFiles(await project.listTree(dir));
+  const v = await store.snapshot(dir, files, opts);
+  if (store !== history) return v;
+  lastSnapshot = Date.now();
+  if (v) send('history:changed');
+  return v;
+}
+
+/** Versione automatica: se non riesce si riprova alla prossima. */
+async function snapshotNow(opts) {
   try {
-    const files = project.flattenFiles(await project.listTree(dir));
-    const v = await store.snapshot(dir, files, opts);
-    if (store !== history) return v;
-    lastSnapshot = Date.now();
-    if (v) send('history:changed');
-    return v;
+    return await takeSnapshot(opts);
   } catch (e) {
     console.error('Cronologia:', e);
     return null;
@@ -219,7 +235,7 @@ async function openProject(dir) {
   startWatcher(dir);
   clearTimeout(snapTimer);
   snapTimer = null;
-  history = createHistory({ storeDir: path.join(app.getPath('userData'), 'history', dirHash(dir)) });
+  history = createHistory({ storeDir: historyDir(dir) });
   lastSnapshot = 0;
   snapshotNow();
   if (win) win.setTitle(`${current.name} — LaTeX Editor`);
@@ -665,6 +681,12 @@ function registerIpc() {
     const dest = path.join(path.dirname(dir), newName);
     if (fs.existsSync(dest)) throw new Error(`Esiste già una cartella "${newName}"`);
     await fs.promises.rename(dir, dest);
+    try {
+      await moveHistory(dir, dest);
+    } catch (e) {
+      await fs.promises.rename(dest, dir);
+      throw new Error(`Progetto non rinominato: la sua cronologia non si può spostare (${e.message})`);
+    }
     openedDirs.delete(dir);
     settings.recent = settings.recent.map((d) => (d === dir ? dest : d));
     if (settings.projects[dir]) { settings.projects[dest] = settings.projects[dir]; delete settings.projects[dir]; }
@@ -709,44 +731,61 @@ function registerIpc() {
   handle('history:list', () => needHistory().list());
   handle('history:read', (id, rel) => needHistory().readFile(id, rel));
   handle('history:label', (id, label) => needHistory().setLabel(id, label));
-  handle('history:snapshot', (label) => snapshotNow({ label: label || null, auto: !label }));
+  handle('history:snapshot', (label) => {
+    if (!label) return snapshotNow();
+    needHistory();
+    return takeSnapshot({ label, auto: false }); // chiesta dall'utente: se non riesce deve saperlo
+  });
+  /** Salva lo stato attuale prima di ripristinare: se non riesce, quello che si sta per sostituire andrebbe perso. */
+  const beforeRestore = async (store, rels) => {
+    try {
+      if (store !== history) throw new Error('intanto è stato aperto un altro progetto');
+      await takeSnapshot({ required: rels });
+    } catch (e) {
+      throw new Error(`Non ho ripristinato niente: la versione attuale non si può salvare nella cronologia (${e.message})`);
+    }
+  };
   handle('history:restoreFile', async (id, rel) => {
-    await snapshotNow(); // salva lo stato attuale prima di ripristinare
-    await needHistory().restoreFile(current.dir, id, rel);
+    const [store, { dir }] = [needHistory(), current];
+    await beforeRestore(store, [rel]);
+    await store.restoreFile(dir, id, rel);
   });
   handle('history:restoreAll', async (id) => {
-    await snapshotNow();
-    return needHistory().restoreAll(current.dir, id);
+    const [store, { dir }] = [needHistory(), current];
+    await beforeRestore(store, await store.fileNames(id));
+    return store.restoreAll(dir, id);
   });
 
   // Zotero
-  const bibTarget = async (rel) => {
+  const bibTarget = async () => {
     const p = requireProject();
-    if (rel) return rel;
     const bibs = project.flattenFiles(await project.listTree(p.dir)).filter((f) => /\.bib$/i.test(f));
     return bibs.includes('references.bib') ? 'references.bib' : bibs[0] || 'references.bib';
   };
   const mergeInto = async (rel, incoming) => {
     const p = requireProject();
     let existing = '';
-    try { existing = await project.readText(p.dir, rel); } catch { /* nuovo file */ }
+    try {
+      existing = await project.readText(p.dir, rel);
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e; // c'è ma non si legge: riscriverlo cancellerebbe le voci che contiene
+    }
     const { text, added } = zotero.mergeBib(existing, incoming);
     if (added.length) await project.writeText(p.dir, rel, text);
     return added;
   };
   handle('zotero:status', () => zotero.status({ baseUrl: settings.zoteroUrl }));
-  handle('zotero:cite', async (bibRel) => {
-    const rel = await bibTarget(bibRel);
-    const { keys, bib } = await zotero.pickCitation({ baseUrl: settings.zoteroUrl });
+  // Prima si aspetta Zotero (anche minuti), poi con merge si scrive nel .bib: solo allora l'editor smette di salvare.
+  handle('zotero:pick', async () => {
+    const r = await zotero.pickCitation({ baseUrl: settings.zoteroUrl });
     if (win) win.focus();
-    const added = keys.length ? await mergeInto(rel, bib) : [];
-    return { keys, added, bibFile: rel };
+    return r;
   });
-  handle('zotero:library', async (bibRel) => {
-    const rel = await bibTarget(bibRel);
-    const bib = await zotero.exportLibrary({ baseUrl: settings.zoteroUrl });
-    const added = await mergeInto(rel, bib);
-    return { added, bibFile: rel };
+  handle('zotero:library', () => zotero.exportLibrary({ baseUrl: settings.zoteroUrl }));
+  handle('zotero:merge', async (bib, dir) => {
+    if (requireProject().dir !== dir) throw new Error('Intanto è stato aperto un altro progetto');
+    const rel = await bibTarget();
+    return { added: await mergeInto(rel, bib), bibFile: rel };
   });
 
   // impostazioni
