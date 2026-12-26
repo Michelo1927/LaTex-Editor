@@ -51,7 +51,7 @@ Altri comandi:
   Quando il PDF compare la prima volta, le lettere volano dall'editor alla pagina; alle
   compilazioni dopo c'è solo una dissolvenza (niente animazioni se il sistema chiede di ridurle).
 - **Errori**: pannello *Log* (tasto in basso a sinistra) con errori e avvisi cliccabili, sottolineature nell'editor e
-  output grezzo di Tectonic.
+  output grezzo di Tectonic. Se manca una graffa di chiusura, l'errore porta alla riga in cui si apre.
 - **SyncTeX**: doppio clic su una parola del PDF per andare alla riga (e alla parola) nel
   sorgente; doppio clic nell'editor, Ctrl+Alt+J o il pulsante ⇥ per evidenziare il punto
   nel PDF.
@@ -73,8 +73,10 @@ Altri comandi:
 - **Struttura** del documento (scheda *Struttura*), **conteggio parole** (in basso a sinistra)
   e **cerca e sostituisci in tutto il progetto** (scheda *Cerca*, Ctrl+Maiusc+F).
 - **PDF**: testo selezionabile e copiabile (Ctrl+C o tasto destro, che offre anche *Mostra nel
-  LaTeX* e *Cerca nel progetto* per il testo selezionato), link cliccabili, pulsante **⬇ PDF** per scaricarlo.
-- **Layout**: solo editor, affiancati o solo PDF (Ctrl+Alt+1/2/3).
+  sorgente* e *Cerca nel progetto* per il testo selezionato), link cliccabili, pulsante **Scarica PDF** per salvarlo.
+  Adattato alla larghezza, segue la finestra e il divisore; un ingrandimento scelto a mano resta.
+- **Layout**: solo editor, affiancati o solo PDF (Ctrl+Alt+1/2/3). Finestra grande e piccola ricordano ognuna le
+  proprie misure dei pannelli.
 - **Cronologia delle versioni** (🕘, Ctrl+H): versioni automatiche mentre lavori e dopo ogni
   compilazione riuscita, versioni con etichetta, confronto riga per riga, ripristino di un
   file o di tutto il progetto.
@@ -93,7 +95,7 @@ Altri comandi:
 - **Impostazioni** (⚙, Ctrl+,): carattere, dimensione, interlinea, tasti Vim/Emacs, controllo
   ortografico, compilazione automatica, percorso di Tectonic, indirizzo di Zotero.
 
-Il PDF compilato si trova nella cartella dati dell'app; usa il pulsante **⬇ PDF** o *File → Scarica PDF* (Ctrl+E)
+Il PDF compilato si trova nella cartella dati dell'app; usa il pulsante **Scarica PDF** o *File → Scarica PDF* (Ctrl+E)
 per salvarlo dove vuoi.
 
 ## Struttura
