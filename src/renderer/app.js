@@ -18,6 +18,7 @@ import { ChecksPanel } from './checkspanel.js';
 import { explainDiagnostic } from './errorhelp.js';
 import { symbolAt, findDefinition, renameSymbolEdits, renameFileEdits, validName } from './refactor.js';
 import { playLetterDust } from './letterdust.js';
+import { openTour, showExample, tourSteps } from './tour.js';
 
 const api = window.api;
 const $ = (id) => document.getElementById(id);
@@ -1777,13 +1778,14 @@ function allFiles() {
   return out;
 }
 
-function selectSide(tab) {
+/** save: false per un cambio passeggero, che non si ricorda e non sposta il cursore. */
+function selectSide(tab, { save = true } = {}) {
   for (const b of document.querySelectorAll('.side-tabs button')) b.classList.toggle('active', b.dataset.side === tab);
   for (const id of ['files', 'outline', 'search']) $('side-' + id).hidden = id !== tab;
   state.settings.sidebarTab = tab;
-  api.settings.set({ sidebarTab: tab });
+  if (save) api.settings.set({ sidebarTab: tab });
   if (tab === 'outline') refreshOutline();
-  if (tab === 'search') setTimeout(() => searchPanel.focus(), 0);
+  if (tab === 'search' && save) setTimeout(() => searchPanel.focus(), 0);
 }
 
 let outlinePanel;
@@ -1855,14 +1857,14 @@ function escapeHtml(s) {
 }
 
 // ================================================================= fase 2: layout
-function setLayout(mode) {
+function setLayout(mode, { save = true } = {}) {
   stopDust();
   const ws = $('workspace');
   ws.classList.remove('layout-editor', 'layout-pdf', 'layout-split');
   ws.classList.add('layout-' + mode);
   for (const b of document.querySelectorAll('#layout-seg button')) b.classList.toggle('active', b.dataset.layout === mode);
   state.settings.layoutMode = mode;
-  api.settings.set({ layoutMode: mode });
+  if (save) api.settings.set({ layoutMode: mode });
   refitPdf(); // la finestra può aver cambiato misura mentre il PDF era nascosto
 }
 
@@ -2235,6 +2237,50 @@ function applyEditorSettings() {
   editor.setOptions({ fontFamily: s.editorFont || '', lineHeight: s.lineHeight || 1.55, keymap: s.keymap || 'default', spellcheck: s.spellcheck !== false });
 }
 
+// ================================================================= giro guidato
+let tour = null;
+
+/** ask: prima chiede se farlo (all'avvio). Durante il giro si vedono tutti i pannelli; alla fine tornano com'erano. */
+function startTour({ ask = false } = {}) {
+  if (tour || !$('modal-backdrop').hidden) return;
+  if (!$('history-view').hidden) closeHistory();
+  const hasProject = !!state.project;
+  const welcomeHidden = $('welcome').hidden; // con un progetto aperto si può essere lì a sceglierne un altro
+  const { layoutMode, sidebarHidden, sidebarTab } = state.settings;
+  const arrange = (layout, hidden, tab) => {
+    setLayout(layout, { save: false });
+    setSidebarHidden(hidden, { save: false });
+    selectSide(tab, { save: false });
+  };
+  let removeExample = null;
+  let arranged = false;
+  tour = openTour({
+    ask,
+    steps: tourSteps(hasProject),
+    never: state.settings.showTour === false,
+    behind: ['toolbar', 'workspace', 'statusbar', 'welcome'].map($),
+    paused: () => !$('modal-backdrop').hidden,
+    onNever: (never) => {
+      state.settings.showTour = !never;
+      api.settings.set({ showTour: !never });
+    },
+    onStep: (step) => {
+      if (!arranged) {
+        arranged = true;
+        arrange('split', false, 'files');
+        if (!hasProject) removeExample = showExample();
+      }
+      $('welcome').hidden = !step.welcome;
+    },
+    onEnd: () => {
+      tour = null;
+      removeExample?.();
+      if (arranged) arrange(layoutMode || 'split', !!sidebarHidden, sidebarTab || 'files');
+      $('welcome').hidden = welcomeHidden;
+    },
+  });
+}
+
 // ================================================================= comandi
 async function exportPdf() {
   try {
@@ -2287,6 +2333,7 @@ const actions = {
   'export-pdf': exportPdf,
   find: () => (pdfIsActive() ? openPdfFind() : editor.openSearch()),
   shortcuts: showShortcuts,
+  tour: () => startTour(),
   'check-updates': () => api.app.checkUpdates(),
   'export-zip': exportZip,
   'import-zip': importZip,
@@ -2317,6 +2364,7 @@ const actions = {
 };
 
 function runAction(a) {
+  tour?.end(); // un comando dei menu o una scorciatoia: chi lo usa vuole lavorare
   if (a && typeof a === 'object') {
     if (a.action === 'open-recent') openProjectDir(a.dir);
     if (a.action === 'go-to-definition') goToDefinition(a.pos);
@@ -2512,6 +2560,7 @@ async function init() {
 
   if (state.settings.lastProject) await openProjectDir(state.settings.lastProject);
   else await showWelcome();
+  if (state.settings.showTour !== false) startTour({ ask: true });
 
   const t = await api.tectonic.status();
   if (!t.path) setStatus('Tectonic non trovato: verrà proposto il download alla prima compilazione');

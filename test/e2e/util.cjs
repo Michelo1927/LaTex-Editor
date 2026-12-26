@@ -24,6 +24,7 @@ function creaContesto(work) {
         autoCompile: false,
         autoUpdate: false,
         spellcheck: false,
+        showTour: false, // coprirebbe la finestra: lo accendono gli scenari del giro guidato
         windowBounds: { x: 60, y: 60, width: 1200, height: 800 },
         ...extra,
       }));

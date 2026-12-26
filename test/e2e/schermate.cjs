@@ -121,7 +121,7 @@ const misura = () => {
       && e.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   };
   // Con una finestra di dialogo o una vista a tutto schermo si misura solo quella.
-  const sopra = ['#modal-backdrop', '#welcome', '#history-view'].map((s) => document.querySelector(s)).find((e) => e && !e.hidden);
+  const sopra = ['#modal-backdrop', '#tour', '#welcome', '#history-view'].map((s) => document.querySelector(s)).find((e) => e && !e.hidden);
   const menu = [...document.querySelectorAll('.dropdown:not([hidden]), .fb-pop, #toasts > *')];
   const radici = [...new Set([sopra || document.body, ...menu])];
   const tutti = [...new Set(radici.flatMap((r) => [...r.querySelectorAll('*')]))]
@@ -446,5 +446,35 @@ module.exports = [
     }
     await clic(H, '#btn-project-menu');
     await f.scatta('menu-senza-progetto');
+  }),
+
+  // ---- giro guidato: tutte le tappe al primo avvio, qualcuna con un progetto aperto
+  gruppo('giro', (H) => H.impostazioni({ showTour: true }), async (H, f) => {
+    await H.attendi(`!!document.getElementById('tour')`, 'domanda iniziale');
+    for (const m of ['portatile', 'minima']) {
+      await f.finestra(m);
+      for (const tema of TEMI) {
+        await f.tema(tema); // il comando del tema chiude il giro
+        await H.js(`window.api.settings.set({ showTour: true })`);
+        H.win().webContents.reload();
+        await H.sleep(500);
+        await H.attendi(`!!document.getElementById('tour')`, 'domanda iniziale');
+        await f.scatta('0-domanda');
+        for (let i = 1; i <= 9; i++) {
+          await clic(H, '.tour-next');
+          if (m === 'portatile' ? tema === 'chiaro' || i % 3 === 0 : tema === 'scuro' || i === 1) await f.scatta(`${i}-tappa`);
+        }
+        await clic(H, '.tour-next');
+      }
+    }
+  }),
+  gruppo('giro-progetto', prepara(), async (H, f) => {
+    await aperta(H);
+    await f.finestra('portatile');
+    await f.neiDueTemi('1-tappa', async () => H.menu('tour'), async () => {});
+    for (const i of [2, 3, 4, 5, 6]) {
+      await clic(H, '.tour-next');
+      if (i % 2 === 0) await f.scatta(`${i}-tappa`);
+    }
   }),
 ];

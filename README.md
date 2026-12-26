@@ -103,6 +103,8 @@ Altri comandi:
   l'installer Windows e l'AppImage scarica la nuova versione in background e chiede di
   riavviare (altrimenti la installa alla chiusura); su macOS e con il pacchetto `.deb`
   avvisa e apre la pagina di download.
+- **Giro guidato**: all'avvio l'app propone un giro in nove tappe, con un riquadro che spiega ogni parte; la spunta
+  *Non mostrare più all'avvio* lo toglie. Si rifà da *Progetto ▾ → Giro guidato* o dal menu *Aiuto*.
 - **Barra dei menu** (File, Modifica, … Aiuto): su Windows e Linux è nascosta, premi **Alt** per
   mostrarla.
 - **Impostazioni** (⚙, Ctrl+,): carattere, dimensione, interlinea, tasti Vim/Emacs, controllo

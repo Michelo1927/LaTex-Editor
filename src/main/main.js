@@ -54,6 +54,7 @@ const DEFAULT_SETTINGS = {
   tectonicPath: '',
   autoUpdate: true, // controlla gli aggiornamenti all'avvio e ogni 6 ore
   pdfDark: false, // vale solo con il tema scuro
+  showTour: true, // propone il giro guidato all'avvio
   layout: { sidebar: 240, pdf: 0.45, log: 220 },
   recent: [],
   lastProject: null,
@@ -336,6 +337,7 @@ function buildMenu() {
     {
       label: 'Aiuto',
       submenu: [
+        { label: 'Giro guidato', click: m('tour') },
         { label: 'Scorciatoie da tastiera', click: m('shortcuts') },
         { label: 'Controlla aggiornamenti…', click: () => updater.check({ manual: true }) },
         { label: 'Sito di Tectonic', click: () => shell.openExternal('https://tectonic-typesetting.github.io/') },

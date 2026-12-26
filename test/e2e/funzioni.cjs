@@ -386,4 +386,109 @@ module.exports = [
       await H.attendi(`/Compilato/.test(document.getElementById('status-msg').textContent) && !/biber/.test(document.getElementById('log-problems').textContent)`, 'compilazione riuscita');
     },
   },
+  {
+    // Primo avvio, senza progetti: domanda, tutte le tappe, spunta alla fine.
+    nome: 'tour-first-run',
+    prepara: (H) => H.impostazioni({ showTour: true }),
+    async esegui(H) {
+      const spunta = () => JSON.parse(H.leggi('ud', 'settings.json')).showTour;
+      const titolo = () => H.js(`document.getElementById('tour-title')?.textContent`);
+      const premi = (nome) => H.js(`document.querySelector('.tour-${nome}').click()`);
+      await H.attendi(`/giro/.test(document.getElementById('tour-title')?.textContent)`, 'domanda iniziale');
+      assert.ok(await H.js(`!document.getElementById('welcome').hidden && document.querySelector('.tour-never').checkVisibility()`), 'schermata iniziale e spunta visibili');
+      // «Non ora» senza spunta: la prossima volta lo propone ancora. Con la spunta no.
+      await premi('skip');
+      await H.sleep(400);
+      uguale(await titolo(), undefined, 'giro chiuso');
+      uguale(spunta(), true, 'senza spunta si ripropone');
+      H.menu('tour');
+      await H.attendi(`/1 di 9/.test(document.querySelector('.tour-count')?.textContent)`, 'dal menu parte dalla prima tappa');
+      const visti = new Set();
+      for (let i = 1; i <= 9; i++) {
+        visti.add(await titolo());
+        await H.sleep(260); // la luce si sposta in 0,2 s
+        const r = await H.js(`(() => { const q = (s) => { const { left, top, right, bottom } = document.querySelector(s).getBoundingClientRect(); return { left, top, right, bottom }; };
+          return { luce: q('.tour-spot'), carta: q('.tour-card'), w: innerWidth, h: innerHeight, fuoco: document.activeElement.className }; })()`);
+        assert.ok(r.luce.right - r.luce.left > 20 && r.luce.bottom - r.luce.top > 15, `tappa ${i}: niente in luce`);
+        assert.ok(r.carta.left >= 0 && r.carta.top >= 0 && r.carta.right <= r.w && r.carta.bottom <= r.h, `tappa ${i}: riquadro fuori dalla finestra`);
+        assert.match(r.fuoco, /tour-next/, `tappa ${i}: tastiera sul pulsante`);
+        uguale(await H.js(`document.getElementById('welcome').hidden`), i > 1 && i < 9, `tappa ${i}: schermata iniziale nascosta`);
+        if (i < 9) await premi('next');
+      }
+      uguale(visti.size, 9, 'tappe diverse');
+      assert.ok(await H.js(`!!document.querySelector('.tour-page') && document.querySelector('.tour-never input').checked`), 'esempio e spunta alla fine');
+      await premi('next');
+      uguale(await H.js(`document.querySelectorAll('#tour, .tour-page, .tour-source, .tour-files, [inert], .tour-example').length`), 0, 'resti del giro');
+      assert.ok(await H.js(`!document.getElementById('welcome').hidden`), 'si torna alla schermata iniziale');
+      await H.aspetta(() => spunta() === false, 3000);
+      uguale(spunta(), false, 'scelta ricordata');
+      H.win().webContents.reload();
+      await H.sleep(300);
+      await H.attendi(`!!document.querySelector('.template')`, 'riavvio');
+      await H.sleep(300);
+      uguale(await titolo(), undefined, 'con la spunta non si propone più');
+    },
+  },
+  {
+    // Con un progetto aperto: la tastiera non arriva all'editor e i pannelli tornano com'erano.
+    nome: 'tour-with-project',
+    prepara(H) {
+      const P = H.progetto('P', { 'main.tex': doc('PRINCIPALE'), 'due.tex': 'SECONDO\n' });
+      H.impostazioni({ showTour: true, lastProject: P, recent: [P], layoutMode: 'editor', sidebarHidden: true, sidebarTab: 'outline',
+        projects: { [P]: { mainFile: 'main.tex', lastFile: 'main.tex', openTabs: ['main.tex', 'due.tex'] } } });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      await H.fuoco();
+      const vista = () => H.js(`[document.getElementById('workspace').className, document.querySelector('.side-tabs .active').dataset.side].join()`);
+      const prima = await vista();
+      await H.attendi(`!!document.getElementById('tour')`, 'domanda iniziale');
+      H.tasto('Return');
+      await H.attendi(`/1 di 9/.test(document.querySelector('.tour-count').textContent)`, 'prima tappa');
+      assert.match(await vista(), /layout-split.*files/);
+      H.tasto('Right');
+      await H.attendi(`/2 di 9/.test(document.querySelector('.tour-count').textContent)`, 'freccia avanti');
+      for (const t of ['a', 'Backspace', 'Delete']) H.tasto(t);
+      await H.win().webContents.insertText('NO');
+      const schede = () => H.js(`document.querySelectorAll('.file-tab').length`);
+      const quante = await schede();
+      H.win().webContents.sendInputEvent({ type: 'keyDown', keyCode: 'W', modifiers: ['control'] });
+      await H.sleep(200);
+      uguale(await schede(), quante, 'schede aperte');
+      H.tasto('Escape');
+      await H.attendi(`!document.getElementById('tour')`, 'giro chiuso con Esc');
+      uguale(await vista(), prima, 'pannelli come prima');
+      await H.sleep(1000); // oltre il salvataggio automatico
+      uguale(H.leggi('P/main.tex'), doc('PRINCIPALE'), 'il file non deve cambiare');
+      const s = JSON.parse(H.leggi('ud', 'settings.json'));
+      uguale([s.layoutMode, s.sidebarHidden, s.sidebarTab, s.showTour].join(), 'editor,true,outline,true', 'impostazioni');
+      // «Annulla» dai menu durante il giro non deve togliere testo dal documento coperto.
+      await H.scrivi('PAROLA ');
+      await suDisco(H, 'P/main.tex', 'PAROLA ' + doc('PRINCIPALE'), 'testo scritto prima del giro');
+      H.menu('tour');
+      await H.attendi(`!!document.getElementById('tour')`, 'giro sopra il testo appena scritto');
+      H.win().webContents.undo();
+      await H.sleep(1000); // oltre il salvataggio automatico
+      uguale(H.leggi('P/main.tex'), 'PAROLA ' + doc('PRINCIPALE'), 'Annulla durante il giro');
+      H.tasto('Escape');
+      await H.attendi(`!document.getElementById('tour') && document.activeElement.classList.contains('cm-content')`, 'cursore di nuovo nel testo');
+      // Dopo una finestra di dialogo comparsa sopra il giro, Invio va avanti.
+      H.menu('tour');
+      await H.attendi(`!!document.getElementById('tour')`, 'giro dal menu');
+      await H.js(`(document.getElementById('modal-backdrop').hidden = false, document.activeElement.blur())`);
+      H.tasto('Right');
+      await H.sleep(150);
+      assert.match(await H.js(`document.querySelector('.tour-count').textContent`), /1 di 9/, 'con una finestra davanti il giro sta fermo');
+      await H.js(`document.getElementById('modal-backdrop').hidden = true`);
+      H.tasto('Return');
+      await H.attendi(`/2 di 9/.test(document.querySelector('.tour-count').textContent)`, 'Invio dopo la finestra');
+      H.tasto('Escape');
+      await H.attendi(`!document.getElementById('tour')`, 'giro chiuso');
+      // Una scorciatoia chiude il giro e fa il suo lavoro.
+      H.menu('tour');
+      await H.attendi(`!!document.getElementById('tour')`, 'giro dal menu');
+      H.menu('settings');
+      await H.attendi(`!document.getElementById('tour') && !document.getElementById('modal-backdrop').hidden`, 'impostazioni al posto del giro');
+    },
+  },
 ];
