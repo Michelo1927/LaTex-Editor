@@ -15,14 +15,15 @@ const CSS = `
 .op-row.op-d0.op-sep { border-top: 1px solid var(--border); margin-top: 4px; }
 .op-row.op-d1 { font-size: 13px; }
 .op-row.op-d2, .op-row.op-deep { font-size: 12.5px; color: var(--text-dim); height: 24px; }
-.op-row.op-part { text-transform: uppercase; letter-spacing: 0.04em; font-size: 12px; color: var(--accent); }
+.op-row.op-part { text-transform: uppercase; letter-spacing: 0.04em; font-size: 12px; color: var(--accent-text); }
 .op-toggle { flex: 0 0 14px; width: 14px; text-align: center; font-size: 9px; color: var(--text-dim); }
 .op-num { flex: 0 0 auto; min-width: 1.6em; color: var(--text-dim); font-variant-numeric: tabular-nums; font-weight: 600; }
-.op-row.op-d0 > .op-num { color: var(--accent); }
+.op-row.op-d0 > .op-num { color: var(--accent-text); }
 .op-row.op-starred > .op-title { font-style: italic; }
 .op-title { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
-.op-file { flex: 0 0 auto; margin-left: auto; padding-left: 8px; font-size: 11px; font-weight: 400; color: var(--text-dim);
-  overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+/* Il nome del file usa solo lo spazio che il titolo lascia libero. */
+.op-file { flex: 1 1 0; min-width: 0; text-align: right; padding-left: 8px; font-size: 11px; font-weight: 400; color: var(--text-dim);
+  overflow: hidden; text-overflow: ellipsis; }
 `;
 
 const ROMAN = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];
@@ -124,6 +125,7 @@ export class OutlinePanel {
       return;
     }
     let first = true;
+    let lastFile = this.mainFile; // il nome del file si scrive solo quando cambia
     const add = (nodes, depth) => {
       for (const n of nodes) {
         const hasKids = (n.children || []).length > 0;
@@ -170,12 +172,13 @@ export class OutlinePanel {
         t.textContent = n.title || '(senza titolo)';
         row.appendChild(t);
 
-        if (this.mainFile && n.file !== this.mainFile) {
+        if (this.mainFile && n.file !== this.mainFile && n.file !== lastFile) {
           const f = document.createElement('span');
           f.className = 'op-file';
           f.textContent = n.file.split('/').pop();
           row.appendChild(f);
         }
+        lastFile = n.file;
 
         row.addEventListener('click', () => this.onSelect(n.file, n.line));
         this.root.appendChild(row);

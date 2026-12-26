@@ -97,6 +97,7 @@ function modal({ title, body = '', html = false, wide = false, input = null, but
       btns.appendChild(el);
     }
     bd.hidden = false;
+    $('modal-body').scrollTop = 0; // resterebbe lo scorrimento della finestra di prima
     document.addEventListener('keydown', onKey, true);
     if (input != null) {
       inp.value = input.value || '';
@@ -184,11 +185,20 @@ function toggleTheme() {
   api.settings.set({ theme });
 }
 
+// Nella finestra piccola le misure comode in quella grande non lasciano posto al testo: ognuna ha le sue.
+const LAYOUTS = {
+  layout: { sidebar: 240, pdf: 0.45, log: 220 },
+  layoutSmall: { sidebar: 180, pdf: 0.36, log: 150 },
+};
+const layoutKey = () => (innerWidth < 1100 ? 'layoutSmall' : 'layout');
+let layoutShown = null;
+
 function applyLayout() {
-  const l = state.settings.layout || {};
-  $('sidebar').style.width = (l.sidebar || 240) + 'px';
-  $('pdf-pane').style.width = Math.round((l.pdf || 0.45) * 100) + '%';
-  $('log-panel').style.height = (l.log || 220) + 'px';
+  layoutShown = layoutKey();
+  const l = { ...LAYOUTS[layoutShown], ...state.settings[layoutShown] };
+  $('sidebar').style.width = l.sidebar + 'px';
+  $('pdf-pane').style.width = Math.round(l.pdf * 100) + '%';
+  $('log-panel').style.height = l.log + 'px';
 }
 
 /** Allinea l'inizio della barra di stato alla colonna del sorgente (dopo la barra laterale). */
@@ -199,12 +209,20 @@ function applyStatusInset() {
 
 function saveLayout() {
   const ws = $('workspace').getBoundingClientRect().width;
-  state.settings.layout = {
-    sidebar: $('sidebar').getBoundingClientRect().width,
-    pdf: $('pdf-pane').getBoundingClientRect().width / ws,
-    log: $('log-panel').getBoundingClientRect().height || state.settings.layout?.log || 220,
+  const old = { ...LAYOUTS[layoutShown], ...state.settings[layoutShown] };
+  // Un pannello nascosto misura 0: resta la misura di prima.
+  const layout = {
+    sidebar: $('sidebar').getBoundingClientRect().width || old.sidebar,
+    pdf: $('workspace').classList.contains('layout-split') ? $('pdf-pane').getBoundingClientRect().width / ws : old.pdf,
+    log: $('log-panel').getBoundingClientRect().height || old.log,
   };
-  api.settings.set({ layout: state.settings.layout });
+  state.settings[layoutShown] = layout;
+  api.settings.set({ [layoutShown]: layout });
+}
+
+/** Riadatta il PDF alla larghezza del riquadro; da solo a tutta finestra tiene l'ingrandimento che ha. */
+function refitPdf() {
+  if (state.hasPdf && $('workspace').classList.contains('layout-split')) pdf.fitWidthIfAuto();
 }
 
 function setupResizers() {
@@ -220,7 +238,7 @@ function setupResizers() {
         removeEventListener('mousemove', move);
         removeEventListener('mouseup', up);
         saveLayout();
-        if (state.hasPdf) pdf.fitWidthIfAuto?.();
+        refitPdf();
       };
       addEventListener('mousemove', move);
       addEventListener('mouseup', up);
@@ -257,9 +275,24 @@ function createPdfViewer() {
   pdf.onExternalLink?.((url) => api.openExternal(url));
   pdf.onFind(updatePdfFindCount);
   closePdfFind();
-  state.hasPdf = false;
+  setHasPdf(false);
   state.dustDue = true;
-  $('pdf-empty').hidden = false;
+}
+
+const PDF_EMPTY = "Compila il documento per vedere l'anteprima del PDF.";
+
+/** Con o senza PDF da mostrare; message: cosa scrivere nel riquadro vuoto. */
+function setHasPdf(on, message = PDF_EMPTY) {
+  state.hasPdf = on;
+  $('pdf-empty').hidden = on;
+  $('pdf-empty-text').textContent = message;
+  $('pdf-empty-hint').hidden = message !== PDF_EMPTY;
+  $('pdf-download').disabled = !on;
+}
+
+/** Senza un progetto questi comandi non fanno niente: si vedono spenti. */
+function setProjectControls(on) {
+  for (const b of [$('btn-compile'), $('btn-compile-menu'), $('btn-history'), ...document.querySelectorAll('#layout-seg button')]) b.disabled = !on;
 }
 
 // ----------------------------------------------------------------- ricerca nel PDF
@@ -435,6 +468,7 @@ async function openProjectData(p) {
   saveAll();
   tree.cancelRename();
   state.project = { dir: p.dir, name: p.name, mainFile: p.mainFile };
+  setProjectControls(true);
   state.tree = p.tree;
   state.sources = new Map((p.sources || []).map((s) => [s.path, s.content]));
   state.dirty.clear();
@@ -468,8 +502,9 @@ async function openProjectData(p) {
 
 function updateMainInfo() {
   $('main-file-info').textContent = state.project?.mainFile
-    ? 'File principale: ' + state.project.mainFile
+    ? 'Principale: ' + state.project.mainFile
     : 'Nessun file principale';
+  $('main-file-info').title = state.project?.mainFile ? 'File principale: ' + state.project.mainFile : '';
 }
 
 async function showWelcome() {
@@ -551,6 +586,7 @@ async function closeProject() {
   clearTimeout(autoTimer);
   tree.cancelRename();
   state.project = null;
+  setProjectControls(false);
   state.pendingCompile = null;
   state.dirty.clear();
   state.tree = [];
@@ -1130,6 +1166,7 @@ async function compile(opts = {}) {
   }
 
   if (res.error === 'tectonic-missing') {
+    setStatus('Per compilare serve Tectonic');
     const ok = await offerTectonic();
     if (ok) return compile();
     setStatus('Tectonic non disponibile', 'err');
@@ -1152,6 +1189,7 @@ async function compile(opts = {}) {
     } else {
       setStatus(nErr ? `Compilazione con ${nErr} ${nErr === 1 ? 'errore' : 'errori'}` : 'Compilazione non riuscita', 'err');
       if (!res.pdf || nErr) showLog(true, 'problems');
+      if (!state.hasPdf) setHasPdf(false, nErr ? 'Il PDF non è stato creato: correggi gli errori elencati nel log.' : 'Il PDF non è stato creato: guarda il log.');
     }
   }
   runPendingCompile();
@@ -1201,8 +1239,7 @@ async function showResult(res) {
     stopDust();
     await viewer.load(res.pdf, { keepPosition: true, effect: dust ? 'compose' : motion ? 'fade' : null });
     if (viewer !== pdf) return false;
-    state.hasPdf = true;
-    $('pdf-empty').hidden = true;
+    setHasPdf(true);
     if (dust) startDust(viewer); // senza aspettarla: la compilazione è già finita
   } catch (e) {
     if (viewer !== pdf) return false;
@@ -1477,6 +1514,7 @@ function setLayout(mode) {
   for (const b of document.querySelectorAll('#layout-seg button')) b.classList.toggle('active', b.dataset.layout === mode);
   state.settings.layoutMode = mode;
   api.settings.set({ layoutMode: mode });
+  refitPdf(); // la finestra può aver cambiato misura mentre il PDF era nascosto
 }
 
 /** Nasconde/mostra la barra laterale (file, struttura, cerca): resta solo editor + PDF. */
@@ -1486,7 +1524,7 @@ function setSidebarHidden(hidden, { save = true } = {}) {
   state.settings.sidebarHidden = hidden;
   if (save) api.settings.set({ sidebarHidden: hidden });
   // Il riquadro del PDF cambia larghezza: riadatta lo zoom se è in "adatta alla larghezza".
-  requestAnimationFrame(() => { if (state.hasPdf) pdf.fitWidthIfAuto?.(); });
+  requestAnimationFrame(refitPdf);
 }
 
 function updateFullScreenButton(full) {
@@ -1843,6 +1881,12 @@ async function init() {
   state.settings = await api.settings.get();
   applyTheme(state.settings.theme);
   applyLayout();
+  let refitTimer = 0;
+  addEventListener('resize', () => {
+    if (layoutKey() !== layoutShown) applyLayout();
+    clearTimeout(refitTimer);
+    refitTimer = setTimeout(refitPdf, 120); // a finestra ferma
+  });
 
   editor = createEditor($('editor'), {
     onChange: onDocChange,
@@ -1917,6 +1961,7 @@ async function init() {
   $('welcome-zip').onclick = importZip;
 
   // toolbar
+  setProjectControls(false);
   $('btn-compile').onclick = () => (state.compiling ? api.compile.cancel() : compile());
   setAutoCompile(!!state.settings.autoCompile, { save: false });
   $('btn-log').onclick = toggleLog;

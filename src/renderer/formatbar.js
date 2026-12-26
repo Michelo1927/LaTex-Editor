@@ -143,6 +143,8 @@ const CSS = `
 .fb-list li.fb-active,.fb-list li:hover,.fb-menu-item:hover{background:var(--selected)}
 .fb-empty{padding:6px 8px;color:var(--text-dim);font-size:12px;white-space:normal}
 .fb-menu-item{display:block;width:100%;border:0;background:transparent;color:var(--text);text-align:left;font:inherit;font-size:13px}
+.fb-menu-item:focus{outline:none}
+.fb-menu-item:focus-visible{background:var(--selected)}
 .fb-form{display:grid;grid-template-columns:auto 1fr;gap:6px 8px;align-items:center;width:300px;max-width:100%}
 .fb-form label{color:var(--text-dim);font-size:12px}
 .fb-actions{grid-column:1/3;display:flex;justify-content:flex-end;gap:6px;margin-top:2px}

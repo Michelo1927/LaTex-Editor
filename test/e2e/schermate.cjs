@@ -290,10 +290,16 @@ module.exports = [
     await f.finestra('portatile');
     await clic(H, '#sidebar [data-side="outline"]');
     await f.neiDueTemi('struttura', async () => {});
+    await f.finestra('minima');
+    await f.scatta('struttura');
+    await f.finestra('portatile');
     await clic(H, '#sidebar [data-side="search"]');
     await H.js(`(() => { const i = document.querySelector('#side-search .sp-input'); i.value = 'volo'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await H.attendi(`!!document.querySelector('#side-search .sp-results').textContent`, 'risultati della ricerca');
     await f.neiDueTemi('cerca', async () => {});
+    await f.finestra('minima');
+    await f.scatta('cerca');
+    await f.finestra('portatile');
     // Tre versioni, di cui una con etichetta.
     const file = path.join(NOME, 'capitoli', 'metodo.tex');
     await H.js(`api.history.snapshot('Inviata al relatore')`);

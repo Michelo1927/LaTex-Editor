@@ -1,8 +1,14 @@
 :root {
+  color-scheme: light; /* barre di scorrimento, spunte e campi disegnati dal browser */
+  accent-color: var(--accent);
   --accent: #2f8f46;
   --accent-hover: #267a3b;
   --accent-soft: rgba(47, 143, 70, 0.14);
-  --accent-text: #267a3b; /* testo verde su --accent-soft */
+  /* Per le scritte: stessi colori, ma leggibili anche in piccolo e su --accent-soft. */
+  --accent-text: #20693a;
+  --error-text: #b92d25;
+  --warning-text: #8a5d00;
+  --info-text: #2f66ab;
   --bg: #eef0f3;
   --panel: #ffffff;
   --panel-2: #f6f7f9;
@@ -24,7 +30,11 @@
   --font-mono: "Cascadia Code", "Consolas", "Fira Code", monospace;
 }
 [data-theme="dark"] {
+  color-scheme: dark;
   --accent-text: #6cc282;
+  --error-text: #ff8d85;
+  --warning-text: #e3ac3c;
+  --info-text: #82b1ea;
   --bg: #17191d;
   --panel: #1f2227;
   --panel-2: #24282e;
@@ -92,6 +102,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 #toolbar .tb-btn.primary:hover { background: var(--accent-hover); }
 .tb-btn.primary.running .compile-icon { animation: spin 1s linear infinite; display: inline-block; }
 .tb-btn.primary.running { background: #5a6470; }
+#toolbar :is(.tb-btn, .seg button):disabled, #pdf-download:disabled { opacity: 0.45; cursor: default; }
+#toolbar .tb-btn:disabled:not(.primary):hover, .seg button:disabled:hover { background: transparent; }
+#toolbar .tb-btn.primary:disabled:hover { background: var(--accent); }
 /* progetto a sinistra, vista al centro della finestra, compilazione e app a destra */
 .tb-group { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tb-group > :not(.project-name) { flex-shrink: 0; }
@@ -108,7 +121,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   border-radius: 9px; font-size: 11px; font-weight: 600; line-height: 18px; text-align: center; color: #fff;
 }
 .badge.err { background: var(--error); }
-.badge.warn { background: var(--warning); }
+.badge.warn { background: var(--warning); color: #1f2328; }
 
 /* ------------------------------------------------------------ dropdown */
 .menu-wrap { position: relative; }
@@ -129,7 +142,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   border: 0; border-radius: 4px; background: transparent; text-align: left;
 }
 .dropdown button:hover { background: var(--hover); }
-.dropdown button.danger { color: var(--error); }
+.dropdown button.danger { color: var(--error-text); }
 .dropdown-sep { height: 1px; margin: 4px 2px; background: var(--border); }
 .dropdown-hint { margin: 4px 2px 0; padding: 7px 10px 5px; border-top: 1px solid var(--border); font-size: 11px; line-height: 1.4; color: var(--text-dim); max-width: 240px; }
 kbd { display: inline-block; padding: 0 5px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--panel-2); font: 600 11px/1.5 var(--font-ui); color: var(--text); }
@@ -160,7 +173,7 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid var(--border); bo
   border: 0; border-radius: 4px; background: transparent; color: var(--text-dim); font-size: 14px;
 }
 .icon-btn:hover { background: var(--hover); color: var(--text); }
-.icon-btn.active { background: var(--accent-soft); color: var(--accent); }
+.icon-btn.active { background: var(--accent-soft); color: var(--accent-text); }
 .current-file { font-weight: 600; color: var(--text); font-family: var(--font-mono); font-size: 12px; }
 
 /* schede dei file aperti (nell'intestazione dell'editor) */
@@ -205,12 +218,12 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid var(--border); bo
 .tree-item .fname { overflow: hidden; text-overflow: ellipsis; }
 .tree-item .main-badge {
   margin-left: auto; padding: 0 5px; border-radius: 3px;
-  font-size: 10px; font-weight: 600; background: var(--accent-soft); color: var(--accent);
+  font-size: 10px; font-weight: 600; background: var(--accent-soft); color: var(--accent-text);
 }
-.ficon.tex { color: var(--accent); }
+.ficon.tex { color: var(--accent-text); }
 .ficon.bib { color: #a05cc0; }
 .ficon.img { color: #d08020; }
-.ficon.pdf { color: var(--error); }
+.ficon.pdf { color: var(--error-text); }
 .ficon.dir { color: #c9a227; font-size: 13px; }
 .ficon.other { color: var(--text-dim); }
 .tree-rename {
@@ -243,8 +256,8 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid var(--border); bo
 #log-panel { height: 220px; display: flex; flex-direction: column; flex-shrink: 0; background: var(--panel); }
 .log-tabs { display: flex; align-items: center; gap: 2px; height: 32px; padding: 0 6px; background: var(--panel-2); border-bottom: 1px solid var(--border); }
 .log-tabs button[data-tab] { height: 26px; padding: 0 10px; border: 0; border-radius: 4px; background: transparent; color: var(--text-dim); font-weight: 600; font-size: 12px; }
-.log-tabs button[data-tab].active { background: var(--accent-soft); color: var(--accent); }
-.log-body { flex: 1; overflow: auto; margin: 0; }
+.log-tabs button[data-tab].active { background: var(--accent-soft); color: var(--accent-text); }
+.log-body { flex: 1; overflow: auto; margin: 0; container-type: inline-size; }
 pre.log-body { padding: 8px 12px; font: 12px/1.45 var(--font-mono); white-space: pre-wrap; user-select: text; }
 .diag {
   display: flex; gap: 10px; padding: 7px 12px; border-bottom: 1px solid var(--border);
@@ -255,11 +268,17 @@ pre.log-body { padding: 8px 12px; font: 12px/1.45 var(--font-mono); white-space:
 .diag.warning { border-left-color: var(--warning); }
 .diag.info { border-left-color: var(--info); }
 .diag .sev { font-size: 11px; font-weight: 700; text-transform: uppercase; width: 62px; flex-shrink: 0; padding-top: 1px; }
-.diag.error .sev { color: var(--error); }
-.diag.warning .sev { color: var(--warning); }
-.diag.info .sev { color: var(--info); }
+.diag.error .sev { color: var(--error-text); }
+.diag.warning .sev { color: var(--warning-text); }
+.diag.info .sev { color: var(--info-text); }
 .diag .msg { flex: 1; user-select: text; }
 .diag .loc { font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); white-space: nowrap; }
+/* colonna stretta: file e riga sotto il messaggio */
+@container (max-width: 480px) {
+  .diag { flex-wrap: wrap; row-gap: 2px; }
+  .diag .msg { flex-basis: calc(100% - 72px); min-width: 0; overflow-wrap: anywhere; }
+  .diag .loc { flex-basis: 100%; padding-left: 72px; white-space: normal; overflow-wrap: anywhere; }
+}
 .log-empty { padding: 18px; color: var(--text-dim); }
 
 /* ------------------------------------------------------------ pdf */
@@ -317,8 +336,8 @@ pre.log-body { padding: 8px 12px; font: 12px/1.45 var(--font-mono); white-space:
 #btn-log .badge { line-height: 15px; min-width: 16px; }
 #btn-log[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-text); }
 #btn-log[aria-expanded="true"] .log-arrow { transform: rotate(180deg); }
-#status-msg.ok { color: var(--accent); }
-#status-msg.err { color: var(--error); }
+#status-msg.ok { color: var(--accent-text); }
+#status-msg.err { color: var(--error-text); }
 
 /* ------------------------------------------------------------ welcome */
 #welcome {
@@ -343,8 +362,8 @@ pre.log-body { padding: 8px 12px; font: 12px/1.45 var(--font-mono); white-space:
 .template strong { font-size: 14px; }
 .template span { color: var(--text-dim); font-size: 12px; }
 .welcome-actions { margin-top: 14px; }
-.welcome-actions .tb-btn { border-color: var(--border); background: var(--panel-2); }
-.welcome-actions .tb-btn:hover { border-color: var(--accent); }
+:is(.welcome-actions, .settings-form) .tb-btn { border-color: var(--border); background: var(--panel-2); }
+:is(.welcome-actions, .settings-form) .tb-btn:hover { border-color: var(--accent); }
 .recent-list { display: flex; flex-direction: column; }
 .recent-item {
   display: flex; flex-direction: column; padding: 8px 10px; border: 0; border-radius: 6px;
@@ -397,7 +416,7 @@ pre.log-body { padding: 8px 12px; font: 12px/1.45 var(--font-mono); white-space:
 #drop-hint {
   position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; pointer-events: none;
   background: rgba(47, 143, 70, 0.15); border: 3px dashed var(--accent);
-  font-size: 18px; font-weight: 600; color: var(--accent);
+  font-size: 18px; font-weight: 600; color: var(--accent-text);
 }
 body.resizing, body.resizing * { cursor: col-resize !important; user-select: none !important; }
 body.resizing-h, body.resizing-h * { cursor: row-resize !important; user-select: none !important; }
@@ -416,12 +435,12 @@ body.resizing iframe, body.resizing #pdf-container, body.resizing-h #editor { po
   font-size: 12px; font-weight: 600; border-bottom: 2px solid transparent;
 }
 .side-tabs button:hover { color: var(--text); background: var(--hover); }
-.side-tabs button.active { color: var(--accent); border-bottom-color: var(--accent); }
+.side-tabs button.active { color: var(--accent-text); border-bottom-color: var(--accent); }
 .side-panel { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: auto; }
 #side-files { overflow: hidden; }
 .sidebar-footer { display: flex; align-items: center; gap: 8px; }
 .sidebar-footer #main-file-info { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-.link-btn { border: 0; background: none; padding: 0; color: var(--accent); font-size: 11px; white-space: nowrap; }
+.link-btn { border: 0; background: none; padding: 0; color: var(--accent-text); font-size: 11px; white-space: nowrap; }
 .link-btn:hover { text-decoration: underline; }
 
 #formatbar { flex-shrink: 0; }
@@ -432,11 +451,12 @@ body.resizing iframe, body.resizing #pdf-container, body.resizing-h #editor { po
   background: var(--accent-soft); color: var(--accent-text);
   font-size: 12px; font-weight: 600; white-space: nowrap;
 }
-#pdf-download:hover { background: var(--accent); color: #fff; }
+#pdf-download:hover:not(:disabled) { background: var(--accent); color: #fff; }
 #pdf-download svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 #pdf-dark-toggle { flex-shrink: 0; white-space: nowrap; }
 [data-theme="light"] #pdf-dark-toggle { display: none; } /* con il tema chiaro il PDF è sempre chiaro */
-/* pannello del PDF stretto: resta solo l'icona, poi solo la spunta */
+/* pannello del PDF stretto: resta solo l'icona, poi una luna al posto di «PDF scuro» */
+#pdf-dark-toggle i { display: none; font-style: normal; }
 .pdf-toolbar { container-type: inline-size; }
 @container (max-width: 400px) {
   #pdf-download { padding: 0 6px; }
@@ -448,6 +468,7 @@ body.resizing iframe, body.resizing #pdf-container, body.resizing-h #editor { po
 }
 @container (max-width: 350px) {
   #pdf-dark-toggle span { display: none; }
+  #pdf-dark-toggle i { display: inline; }
 }
 @container (max-width: 300px) {
   .pdf-scale { display: none; } /* fa posto al numero di pagina */
@@ -484,4 +505,4 @@ body.resizing iframe, body.resizing #pdf-container, body.resizing-h #editor { po
 .wc-table { width: 100%; border-collapse: collapse; color: var(--text); }
 .wc-table td { padding: 5px 4px; border-bottom: 1px solid var(--border); }
 .wc-table td:last-child { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
-.wc-table tr.total td { font-size: 15px; color: var(--accent); }
+.wc-table tr.total td { font-size: 15px; color: var(--accent-text); }

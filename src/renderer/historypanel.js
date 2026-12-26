@@ -4,16 +4,17 @@ const STYLE_ID = 'historypanel-style';
 const CSS = `
 .hp-root { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--panel); color: var(--text); font-size: 13px; }
 .hp-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; background: var(--panel-2); border-bottom: 1px solid var(--border); }
+@media (max-width: 1000px) { .hp-top { gap: 6px; } .hp-top > button { padding: 4px 8px; } }
 .hp-title { font-weight: 700; font-size: 14px; margin-right: 8px; }
 .hp-spacer { flex: 1; }
 .hp-seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .hp-seg button { border: 0; border-radius: 0; background: transparent; padding: 4px 10px; }
-.hp-seg button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.hp-seg button.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .hp-lbl { color: var(--text-dim); }
 .hp-root button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 4px 10px; cursor: pointer; }
 .hp-root button:hover:not(:disabled) { background: var(--hover); }
 .hp-root button:disabled { opacity: 0.5; cursor: default; }
-.hp-root button.hp-danger { color: var(--error); }
+.hp-root button.hp-danger { color: var(--error-text); }
 .hp-label-edit { display: inline-flex; gap: 6px; align-items: center; }
 .hp-label-edit input { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 4px 8px; width: 200px; }
 .hp-body { display: flex; flex: 1; min-height: 0; }
@@ -22,15 +23,15 @@ const CSS = `
 .hp-item:hover { background: var(--hover); }
 .hp-item.selected { background: var(--selected); }
 .hp-item-time { font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.hp-chip { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; background: var(--accent-soft); color: var(--accent); }
+.hp-chip { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; background: var(--accent-soft); color: var(--accent-text); }
 .hp-mark { font-size: 11px; font-weight: 400; color: var(--text-dim); }
 .hp-item-sum { margin-top: 2px; font-size: 12px; color: var(--text-dim); }
 .hp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .hp-files { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); min-height: 20px; }
 .hp-files button.hp-file { border-radius: 12px; padding: 2px 10px; font-size: 12px; }
-.hp-files button.hp-file.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.hp-files button.hp-file.active { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent); }
 .hp-file .hp-k { font-family: var(--font-mono); font-weight: 700; margin-right: 4px; }
-.hp-k-add { color: #2da44e; } .hp-k-mod { color: var(--warning); } .hp-k-del { color: var(--error); }
+.hp-k-add { color: var(--accent-text); } .hp-k-mod { color: var(--warning-text); } .hp-k-del { color: var(--error-text); }
 .hp-diff { flex: 1; overflow: auto; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; }
 .hp-row { display: flex; white-space: pre; min-width: max-content; }
 .hp-num { flex: 0 0 52px; text-align: right; padding: 0 8px; color: var(--text-dim); user-select: none; border-right: 1px solid var(--border); box-sizing: border-box; }
@@ -38,7 +39,7 @@ const CSS = `
 .hp-text { flex: 1; padding-right: 12px; }
 .hp-row.add { background: rgba(46, 160, 67, 0.2); }
 .hp-row.del { background: rgba(248, 81, 73, 0.2); }
-.hp-row.add .hp-sign { color: #2da44e; } .hp-row.del .hp-sign { color: var(--error); }
+.hp-row.add .hp-sign { color: var(--accent-text); } .hp-row.del .hp-sign { color: var(--error-text); }
 .hp-fold { padding: 2px 12px; text-align: center; color: var(--text-dim); background: var(--panel-2); cursor: pointer; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); font-family: inherit; }
 .hp-fold:hover { background: var(--hover); }
 .hp-empty { padding: 24px; color: var(--text-dim); text-align: center; }
@@ -164,6 +165,10 @@ export class HistoryPanel {
     const root = this.root;
     root.textContent = '';
 
+    // Il file scelto serve già alla barra in alto, per accendere «Ripristina questo file».
+    const entries = v ? this._filesOf(v) : [];
+    if (!entries.some((e) => e.rel === this.selectedFile)) this.selectedFile = entries.length ? entries[0].rel : null;
+
     // top bar
     const seg = h('div', { class: 'hp-seg' },
       h('button', { class: this.mode === 'prev' ? 'active' : '', onclick: () => this._setMode('prev') }, 'versione precedente'),
@@ -218,10 +223,6 @@ export class HistoryPanel {
     // main
     const files = h('div', { class: 'hp-files' });
     if (v) {
-      const entries = this._filesOf(v);
-      if (!this.selectedFile || !entries.some((e) => e.rel === this.selectedFile)) {
-        this.selectedFile = entries.length ? entries[0].rel : null;
-      }
       const marks = { add: '+', mod: '~', del: '−' };
       for (const e of entries) {
         const chip = h('button', {

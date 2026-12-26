@@ -96,6 +96,7 @@ export class PdfViewer {
     this._tops = [];
     this._heights = [];
     this._scale = 1;
+    this._fit = true; // «adatta alla larghezza», finché non si sceglie un altro ingrandimento
     this._gen = 0; // load generation
     this._visible = new Set();
     this._observer = null;
@@ -129,6 +130,7 @@ export class PdfViewer {
       if (!this._doc) return;
       const factor = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025));
       const r = container.getBoundingClientRect();
+      this._fit = false;
       this._applyScale(this._scale * factor, e.clientX - r.left, e.clientY - r.top);
     };
     this._onDbl = async (e) => {
@@ -358,13 +360,20 @@ export class PdfViewer {
     this._zoomCentered(s);
   }
 
+  /** Il riquadro ha cambiato larghezza: riadatta la pagina, ma solo se era già adattata. */
+  fitWidthIfAuto() {
+    if (this._fit && this._container.clientWidth) this.fitWidth();
+  }
+
   fitWidth() {
+    this._fit = true;
     if (!this._doc) return;
     this._applyScale(this._computeFitWidth(), 0, 0);
   }
 
   fitPage() {
     if (!this._doc) return;
+    this._fit = false;
     const i = Math.max(0, this.currentPage - 1);
     const b = this._base[i];
     const w = (this._container.clientWidth - 2 * PAD) / b.w;
@@ -770,6 +779,7 @@ export class PdfViewer {
   }
 
   _zoomCentered(s) {
+    this._fit = false;
     if (!this._doc) {
       this._scale = clampScale(s);
       return;

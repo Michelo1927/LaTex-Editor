@@ -742,6 +742,86 @@ module.exports = [
     },
   },
   {
+    nome: 'history-restore-button',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('PRIMA') });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRIMA');
+      H.menu('history');
+      const pulsante = `[...document.querySelectorAll('.hp-top button')].find(b => b.textContent === 'Ripristina questo file')`;
+      await H.attendi(`!!document.querySelector('.hp-file.active')`, 'file scelto nella cronologia');
+      assert.ok(await H.js(`!${pulsante}.disabled`), 'con un file scelto il ripristino deve essere acceso');
+    },
+  },
+  {
+    nome: 'small-window',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('PRINCIPALE') });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      const largo = (id) => H.js(`document.getElementById('${id}').getBoundingClientRect().width`);
+      H.win().setContentSize(1300, 750);
+      await H.attendi(`innerWidth > 1200`, 'finestra grande');
+      await H.sleep(400);
+      uguale(await largo('sidebar'), 240, 'barra laterale nella finestra grande');
+      const zoom = () => H.js(`document.getElementById('pdf-scale').textContent`);
+      const intero = await zoom();
+      H.win().setContentSize(900, 560);
+      await H.attendi(`innerWidth < 1000`, 'finestra piccola');
+      await H.sleep(200);
+      uguale(await largo('sidebar'), 180, 'barra laterale nella finestra piccola');
+      await H.sleep(300);
+      assert.ok(parseInt(await zoom(), 10) < parseInt(intero, 10), 'nella finestra piccola il PDF deve rimpicciolire');
+      assert.ok(await largo('editor-pane') >= 360, `al testo restano solo ${await largo('editor-pane')} px`);
+      // Una misura scelta nella finestra piccola non cambia quella della grande.
+      await H.js(`(() => { const m = (t, x, e) => e.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, clientX: x, clientY: 300 }));
+        m('mousedown', 180, document.getElementById('resizer-left')); m('mousemove', 200, window); m('mouseup', 200, window); })()`);
+      uguale(await largo('sidebar'), 200, 'barra laterale trascinata');
+      H.win().setContentSize(1300, 750);
+      await H.attendi(`innerWidth > 1200`, 'finestra di nuovo grande');
+      await H.sleep(400);
+      uguale(await largo('sidebar'), 240, 'la finestra grande deve ritrovare la sua misura');
+      // Il PDF adattato alla larghezza segue la finestra; un ingrandimento scelto a mano resta.
+      const dopo = await zoom(); // la barra di scorrimento può spostarlo di un punto
+      assert.ok(Math.abs(parseInt(dopo, 10) - parseInt(intero, 10)) <= 2, `tornando alla finestra grande il PDF è al ${dopo}, prima era al ${intero}`);
+      await H.js(`document.getElementById('pdf-zoom-in').click()`);
+      const scelto = await zoom();
+      assert.notStrictEqual(scelto, intero, 'il pulsante deve ingrandire');
+      H.win().setContentSize(900, 560);
+      await H.attendi(`innerWidth < 1000`, 'finestra di nuovo piccola');
+      await H.sleep(400);
+      uguale(await zoom(), scelto, 'ingrandimento scelto a mano');
+    },
+  },
+  {
+    nome: 'no-project-controls',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('\\\\comandoinesistente') });
+    },
+    async esegui(H) {
+      await H.attendi(`/correggi gli errori/.test(document.getElementById('pdf-empty').textContent)`, 'il riquadro vuoto deve dire che il PDF non è stato creato');
+      assert.ok(await H.js(`document.getElementById('pdf-download').disabled`), 'senza PDF non si può scaricare');
+      const spenti = () => H.js(`['btn-compile', 'btn-compile-menu', 'btn-history'].map(id => document.getElementById(id).disabled).join()`);
+      uguale(await spenti(), 'false,false,false', 'comandi con un progetto aperto');
+      // Le finestre di dialogo si aprono dall'inizio, anche se quella di prima era scorsa.
+      H.win().setContentSize(900, 560);
+      H.menu('settings');
+      await H.attendi(`!!document.getElementById('set-theme')`, 'impostazioni');
+      await H.js(`document.getElementById('modal-body').scrollTop = 1e6`);
+      assert.ok(await H.js(`document.getElementById('modal-body').scrollTop > 0`), 'le impostazioni devono scorrere');
+      await H.js(`[...document.querySelectorAll('.modal button')].find(b => b.textContent === 'Annulla').click()`);
+      H.menu('shortcuts');
+      await H.attendi(`/Scorciatoie/.test(document.getElementById('modal-title').textContent) && !document.getElementById('modal-backdrop').hidden`, 'scorciatoie');
+      uguale(await H.js(`document.getElementById('modal-body').scrollTop`), 0, 'scorrimento della finestra appena aperta');
+      await H.js(`document.querySelector('.modal button').click()`);
+      H.menu('close-project');
+      await H.attendi(`!document.getElementById('welcome').hidden`, 'schermata iniziale');
+      uguale(await spenti(), 'true,true,true', 'comandi senza un progetto');
+    },
+  },
+  {
     nome: 'single-instance',
     prepara(H) {
       unProgetto(H, { 'main.tex': doc('PRINCIPALE') });

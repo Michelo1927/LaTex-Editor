@@ -49,6 +49,7 @@ const baseTheme = EditorView.theme({
   '.cm-content': { padding: '8px 0' },
   '.cm-line': { padding: '0 12px 0 6px' },
   '.cm-tooltip-autocomplete ul li': { fontFamily: 'var(--font-mono)' },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: 'var(--selected)', color: 'var(--text)', boxShadow: 'inset 3px 0 0 var(--accent)' },
   '.cm-completionDetail': { fontStyle: 'normal', opacity: 0.6, marginLeft: '1em' },
   '.cm-tooltip-hover:has(.cm-math-preview)': { borderRadius: '6px', boxShadow: '0 4px 14px rgba(0,0,0,.18)' },
   '.cm-math-preview': { padding: '8px 12px', fontSize: '1.15em', maxWidth: '640px', maxHeight: '360px', overflow: 'auto' },

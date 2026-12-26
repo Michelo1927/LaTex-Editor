@@ -1,5 +1,6 @@
 // Project search & replace sidebar panel.
 const STYLE_ID = 'searchpanel-style';
+const BEFORE = 8; // caratteri prima della parola trovata: con la barra laterale stretta ne stanno una ventina in tutto
 const CSS = `
 .sp-root { display:flex; flex-direction:column; height:100%; min-height:0; color:var(--text); font-size:12px; }
 .sp-form { padding:8px; display:flex; flex-direction:column; gap:6px; border-bottom:1px solid var(--border); flex:none; }
@@ -16,7 +17,7 @@ const CSS = `
 .sp-btn:hover:not(:disabled) { background:var(--hover); border-color:var(--accent); }
 .sp-btn:disabled { opacity:.5; cursor:default; }
 .sp-status { padding:5px 8px; color:var(--text-dim); border-bottom:1px solid var(--border); flex:none; }
-.sp-status.sp-error { color:var(--error); white-space:pre-wrap; word-break:break-word; }
+.sp-status.sp-error { color:var(--error-text); white-space:pre-wrap; word-break:break-word; }
 .sp-results { flex:1; min-height:0; overflow:auto; }
 .sp-file { display:flex; align-items:center; gap:4px; padding:3px 8px; cursor:pointer; user-select:none;
   background:var(--panel-2); border-bottom:1px solid var(--border); position:sticky; top:0; }
@@ -214,7 +215,9 @@ export class SearchPanel {
     row.appendChild(el('span', 'sp-ln', `${r.line}:`));
     const text = el('span', 'sp-text');
     const mark = el('mark', null, r.match);
-    text.append(document.createTextNode(String(r.before || '').replace(/^\s+/, '')), mark,
+    let before = String(r.before || '').replace(/^\s+/, '');
+    if (before.length > BEFORE + 1) before = '…' + before.slice(-BEFORE);
+    text.append(document.createTextNode(before), mark,
       document.createTextNode(r.after || ''));
     row.appendChild(text);
     row.addEventListener('click', () => {
