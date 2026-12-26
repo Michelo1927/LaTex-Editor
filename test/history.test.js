@@ -196,3 +196,25 @@ test('ripristina tutto: se si ferma a metà dice cosa è già cambiato', async (
   await assert.rejects(hist.restoreAll(proj, v.id), /Non ho ripristinato niente.*c\.tex/);
   assert.strictEqual(leggi('a.tex'), 'dopo');
 });
+
+test('una versione dice quali file non ha potuto salvare', async () => {
+  const { proj, hist } = setup();
+  write(proj, 'main.tex', 'uno');
+  write(proj, 'cap.tex', 'capitolo');
+  write(proj, 'foto.png', Buffer.alloc(5 * 1024 * 1024 + 1));
+  const { readFile } = fs.promises;
+  fs.promises.readFile = async (f, ...altro) => {
+    if (/cap\.tex$/.test(f)) throw Object.assign(new Error('bloccato'), { code: 'EBUSY' });
+    return readFile(f, ...altro);
+  };
+  let v;
+  try {
+    v = await hist.snapshot(proj, ['main.tex', 'cap.tex', 'foto.png', 'cancellato.tex'], { label: 'Consegna', auto: false });
+  } finally {
+    fs.promises.readFile = readFile;
+  }
+  assert.deepStrictEqual(v.skipped, { tooBig: ['foto.png'], unreadable: ['cap.tex'] }); // quello cancellato non manca
+  assert.deepStrictEqual(Object.keys(v.files), ['main.tex']);
+  const [salvata] = await hist.list();
+  assert.strictEqual(salvata.label, 'Consegna');
+});

@@ -777,9 +777,9 @@ async function openFile(path) {
     return;
   }
   // File non di testo: anteprima immagine o informazioni.
+  editor.closeView(); // prima di aspettare: si scriverebbe nel file di prima, sotto il nome di questo
   await saveAll();
   if (stale()) return;
-  editor.closeView();
   $('editor').hidden = true;
   const box = $('image-preview');
   box.hidden = false;
@@ -1607,8 +1607,14 @@ async function labelVersion() {
   if (!label) return;
   await saveAll();
   try {
-    await api.history.snapshot(label);
-    toast(`Versione "${label}" salvata`, 'ok');
+    const { skipped } = await api.history.snapshot(label);
+    const names = (list) => list.slice(0, 5).join(', ') + (list.length > 5 ? ` e altri ${list.length - 5}` : '');
+    const missing = [
+      skipped.unreadable.length && `Non si possono leggere: ${names(skipped.unreadable)}`,
+      skipped.tooBig.length && `Oltre 5 MB: ${names(skipped.tooBig)}`,
+    ].filter(Boolean);
+    if (missing.length) toast(`Versione "${label}" salvata, ma senza alcuni file. ${missing.join('. ')}.`, 'error', 12000);
+    else toast(`Versione "${label}" salvata`, 'ok');
   } catch (e) {
     toast(`Versione "${label}" non salvata: ${errMsg(e)}`, 'error', 9000);
   }

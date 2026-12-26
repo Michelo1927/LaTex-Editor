@@ -141,25 +141,29 @@ function createHistory({ storeDir }) {
   }
 
   // required: files about to be overwritten. If one can't be stored the snapshot fails instead of skipping it.
+  // The other ones are skipped and listed in skipped: { tooBig, unreadable }.
   function snapshot(projectDir, relFiles, { label = null, auto = true, required = [] } = {}) {
     return serialize(async () => {
       const index = await loadIndex();
       const files = {};
       const blobs = new Map();
       const needed = new Set(required);
+      const skipped = { tooBig: [], unreadable: [] };
       for (const rel of new Set([...(relFiles || []), ...needed])) {
         let buf;
         try {
           const full = safeJoin(projectDir, rel);
           const st = await fs.promises.stat(full);
           if (st.size > MAX_FILE_SIZE && needed.has(rel)) throw new Error(`${rel} è troppo grande`);
-          if (!st.isFile() || st.size > MAX_FILE_SIZE) continue;
+          if (!st.isFile()) continue;
+          if (st.size > MAX_FILE_SIZE) { skipped.tooBig.push(rel); continue; }
           buf = await fs.promises.readFile(full);
         } catch (e) {
-          if (needed.has(rel) && e.code !== 'ENOENT') throw e;
+          if (e.code === 'ENOENT') continue;
+          if (needed.has(rel)) throw e;
+          skipped.unreadable.push(rel);
           continue;
         }
-        if (buf.length > MAX_FILE_SIZE) continue;
         const hash = sha1(buf);
         files[rel.replace(/\\/g, '/')] = hash;
         blobs.set(hash, buf);
@@ -171,7 +175,7 @@ function createHistory({ storeDir }) {
       index.versions.push(version);
       await saveIndex(index);
       await prune(index);
-      return { ...version, changed: computeChanged(files, last && last.files) };
+      return { ...version, changed: computeChanged(files, last && last.files), skipped };
     });
   }
 

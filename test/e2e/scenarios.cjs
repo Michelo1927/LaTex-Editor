@@ -731,6 +731,30 @@ module.exports = [
     },
   },
   {
+    nome: 'open-image-during-replace',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('gufo'), 'foto.png': Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') });
+      const search = require(path.join(H.appDir, 'src', 'main', 'search.js'));
+      const { replaceInProject } = search;
+      search.replaceInProject = async (...a) => { H.iniziata = true; await H.sleep(2000); return replaceInProject(...a); };
+    },
+    async esegui(H) {
+      await H.pronto('P', 'gufo');
+      await H.scrivi('PRIMA ');
+      await H.js(`(() => { window.confirm = () => true; document.querySelector('#sidebar [data-side="search"]').click();
+        const [cerca, metti] = document.querySelectorAll('#side-search .sp-input'); metti.value = 'civetta'; cerca.value = 'gufo'; cerca.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await H.attendi(`/1 risultato/.test(document.querySelector('.sp-status').textContent)`, 'risultati');
+      await H.js(`document.querySelector('#side-search .sp-btn').click()`);
+      assert.ok(await H.aspetta(() => H.iniziata, 2000), 'la sostituzione non è partita');
+      await H.js(`document.querySelector('.tree-item[data-path="foto.png"]').click()`);
+      await H.attendi(`document.getElementById('current-file').textContent === 'foto.png'`, 'foto.png scelta');
+      await H.scrivi('PERSO');
+      await H.attendi(`!!document.querySelector('#image-preview img')`, 'immagine aperta');
+      await H.sleep(1500);
+      uguale(H.leggi('P/main.tex'), 'PRIMA ' + doc('civetta'), 'main.tex: resta quello scritto prima, senza quello scritto sotto il nome della foto');
+    },
+  },
+  {
     nome: 'replace-skipped-files',
     prepara(H) {
       unProgetto(H, { 'main.tex': doc('gufo'), 'bloccato.tex': 'gufo\n' });
@@ -768,6 +792,31 @@ module.exports = [
       await H.pronto('P', 'NUOVO');
       const etichette = await H.js(`api.history.list().then(l => l.map(v => v.label).filter(Boolean).join())`);
       uguale(etichette, '', 'etichette ereditate dal vecchio progetto');
+    },
+  },
+  {
+    nome: 'label-names-missing-files',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('PRINCIPALE'), 'cap.tex': 'capitolo\n' });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      const salva = async (nome) => {
+        H.menu('history-label');
+        await H.attendi(`!document.getElementById('modal-input').hidden && document.getElementById('modal-input').offsetParent`, 'richiesta del nome');
+        await H.js(`(() => { document.getElementById('modal-input').value = ${JSON.stringify(nome)};
+          [...document.querySelectorAll('.modal button')].find(b => b.textContent === 'Salva versione').click(); })()`);
+        const avviso = `[...document.querySelectorAll('.toast')].map(t => t.textContent).find(t => t.includes(${JSON.stringify(nome)}))`;
+        await H.attendi(`!!${avviso}`, 'esito della versione');
+        return H.js(avviso);
+      };
+      const { readFile } = fs.promises;
+      fs.promises.readFile = async (f, ...a) => { if (/cap\.tex$/.test(f)) throw Object.assign(new Error('bloccato'), { code: 'EBUSY' }); return readFile(f, ...a); };
+      const parziale = await salva('Consegna');
+      fs.promises.readFile = readFile;
+      assert.match(parziale, /salvata, ma senza alcuni file\. Non si possono leggere: cap\.tex/);
+      const intera = await salva('Finale');
+      assert.ok(!/senza/.test(intera), intera);
     },
   },
   {
