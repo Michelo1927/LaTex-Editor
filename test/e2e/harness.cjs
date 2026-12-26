@@ -1,21 +1,24 @@
 'use strict';
 // Processo principale Electron di un singolo scenario end-to-end (lanciato da run.mjs).
-// Isola i dati utente, sostituisce Tectonic con un compilatore finto e poi carica la vera
-// app: lo scenario guida la finestra con executeJavaScript, insertText e i comandi di menu.
+// Isola i dati utente, sostituisce Tectonic con un compilatore finto (tranne negli scenari di
+// documenti.cjs e schermate.cjs, che hanno "vero") e poi carica la vera app: lo scenario guida la
+// finestra con executeJavaScript, insertText e i comandi di menu.
 
 const { app, BrowserWindow, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const scenari = require('./scenarios.cjs');
+const scenari = [...require('./scenarios.cjs'), ...require('./documenti.cjs'), ...require('./schermate.cjs')];
 const { creaContesto, pdfMinimo, pdfConImmagini } = require('./util.cjs');
 
 const APP = process.env.E2E_APP;
 const WORK = process.env.E2E_WORK;
 const OUT = process.env.E2E_OUT;
 const RUOLO = process.env.E2E_ROLE || '';
-const scenario = scenari.find((s) => s.nome === process.env.E2E_SCEN);
+const scenario = process.env.E2E_TESTO ? require('./testo.cjs').combina(process.env.E2E_SCEN)
+  : scenari.find((s) => s.nome === process.env.E2E_SCEN);
 
-const esito = (ok, messaggio = '') => fs.writeFileSync(OUT, JSON.stringify({ ok, messaggio }));
+const rapporto = []; // quello che uno scenario vuole far stampare a run.mjs
+const esito = (ok, messaggio = '') => fs.writeFileSync(OUT, JSON.stringify({ ok, messaggio, rapporto }));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 process.on('uncaughtException', (e) => {
@@ -31,16 +34,34 @@ for (const s of ['disable-renderer-backgrounding', 'disable-background-timer-thr
   app.commandLine.appendSwitch(s);
 }
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+if (scenario?.foto) {
+  app.commandLine.appendSwitch('force-device-scale-factor', '1'); // immagini uguali su ogni schermo
+  app.getVersion = () => require(path.join(APP, 'package.json')).version; // altrimenti è quella di Electron
+}
+// Le finestre stanno fuori dallo schermo, senza icona nella barra e senza prendere la tastiera: non
+// disturbano chi sta lavorando.
+// Non basta tenerle nascoste (show: false): la pagina non si ridisegna e le schermate escono sbagliate.
 BrowserWindow.prototype.show = function () {
-  if (!this.isMaximized()) this.setPosition(60, 60);
+  this.setFocusable(false);
+  this.setSkipTaskbar(true);
+  if (!this.isMaximized()) this.setPosition(-20000, -20000);
   this.showInactive();
+};
+// Una finestra massimizzata deve invece stare su uno schermo vero: la si rende trasparente anche ai clic.
+const massimizza = BrowserWindow.prototype.maximize;
+BrowserWindow.prototype.maximize = function () {
+  this.setFocusable(false);
+  this.setOpacity(0);
+  this.setIgnoreMouseEvents(true);
+  massimizza.call(this);
 };
 
 // ---------------------------------------------------------------- Tectonic finto
-const compilazioni = []; // { progetto, annullata }
+const compilazioni = []; // { progetto, annullata, finita, esito (solo con Tectonic vero) }
 let inCorso = null;
 
 const tectonic = require(path.join(APP, 'src', 'main', 'tectonic.js'));
+const { compile, cancelCompile } = tectonic; // quelli veri
 tectonic.findTectonic = async () => path.join(WORK, 'tectonic-finto.exe');
 tectonic.cancelCompile = () => {
   if (!inCorso) return false;
@@ -97,6 +118,23 @@ tectonic.compile = ({ projectDir, mainFile, outDir, onOutput, onPartial }) => {
   });
 };
 
+// ---------------------------------------------------------------- Tectonic vero
+if (scenario?.vero) {
+  tectonic.findTectonic = async () => process.env.E2E_TECTONIC;
+  tectonic.cancelCompile = cancelCompile;
+  tectonic.compile = async (opzioni) => {
+    const voce = { progetto: path.basename(opzioni.projectDir), annullata: false, finita: false };
+    compilazioni.push(voce);
+    voce.esito = await compile(opzioni);
+    voce.annullata = voce.esito.cancelled;
+    voce.finita = true;
+    return voce.esito;
+  };
+  // Niente rete: l'esito non deve dipendere dalla linea, e le prove non scaricano pacchetti.
+  for (const v of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']) process.env[v] = 'http://127.0.0.1:9';
+  for (const v of ['NO_PROXY', 'no_proxy']) delete process.env[v];
+}
+
 // ---------------------------------------------------------------- strumenti per gli scenari
 const ctx = creaContesto(WORK);
 const H = {
@@ -107,6 +145,7 @@ const H = {
   sleep,
   shell,
   compilazioni,
+  rapporto, // schermate scattate, con le misure
   ritardoCompilazione: 60,
   ritardoRifinitura: 0, // se > 0 servono due passate
   win: () => BrowserWindow.getAllWindows()[0],

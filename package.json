@@ -11,6 +11,9 @@
     "start": "node build.mjs && electron .",
     "test": "node --test \"test/*.test.js\" \"test/*.test.mjs\"",
     "test:e2e": "node build.mjs && node test/e2e/run.mjs",
+    "test:documenti": "node build.mjs && node test/e2e/run.mjs --documenti",
+    "schermate": "node build.mjs && node test/e2e/run.mjs --schermate",
+    "testo": "node build.mjs && node test/e2e/run.mjs --testo",
     "dist": "node build.mjs && electron-builder"
   },
   "build": {

@@ -22,6 +22,9 @@ Altri comandi:
 |---|---|
 | `npm test` | Test dei moduli (parser del log, SyncTeX, completamento, template, viewer) |
 | `npm run test:e2e` | Prove nell'app vera (cambio progetto, salvataggi, chiusura, finestra, file esterni), con dati separati e senza Tectonic |
+| `npm run test:documenti` | Documenti veri compilati con il Tectonic installato, senza rete (errori nel log, salto tra PDF e sorgente, compilazione incrementale) |
+| `npm run schermate` | Fotografa l'app vera in `schermate/` (temi, finestra piccola, pannelli, menu, finestre di dialogo) e misura contrasto e testo tagliato; `-- --only editor,menu` per alcuni gruppi |
+| `npm run testo` | Combina azioni nell'app vera (scrivere, sostituire, ripristinare, rinominare, chiudere) e controlla che nessuna parola scritta vada persa; `-- --prova "scrivi, rinomina-file, scrivi"` per una combinazione a scelta |
 | `npm run build` | Rigenera soltanto il bundle del renderer in `dist/` |
 | `npm run dist` | Crea l'installer Windows (.exe) con electron-builder in `release/` |
 

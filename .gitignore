@@ -2,6 +2,7 @@
 node_modules/
 dist/
 release/
+schermate/
 
 # File di lavoro non necessari al progetto
 PROMPT.md
@@ -20,7 +21,10 @@ npm-debug.log*
 # Impostazioni locali di editor e strumenti
 .vscode/
 .idea/
-.claude/settings.local.json
+
+# Istruzioni e agenti di Claude Code: solo su questo computer
+CLAUDE.md
+.claude/
 
 # File di sistema
 .DS_Store
