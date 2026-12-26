@@ -744,7 +744,7 @@ module.exports = [
   {
     nome: 'history-restore-button',
     prepara(H) {
-      unProgetto(H, { 'main.tex': doc('PRIMA') });
+      unProgetto(H, { 'main.tex': doc('PRIMA ' + 'parola '.repeat(150) + 'fine') });
     },
     async esegui(H) {
       await H.pronto('P', 'PRIMA');
@@ -752,6 +752,9 @@ module.exports = [
       const pulsante = `[...document.querySelectorAll('.hp-top button')].find(b => b.textContent === 'Ripristina questo file')`;
       await H.attendi(`!!document.querySelector('.hp-file.active')`, 'file scelto nella cronologia');
       assert.ok(await H.js(`!${pulsante}.disabled`), 'con un file scelto il ripristino deve essere acceso');
+      await H.attendi(`/parola/.test(document.querySelector('.hp-diff')?.textContent || '')`, 'confronto caricato');
+      const oltre = await H.js(`(() => { const d = document.querySelector('.hp-diff'); return d.scrollWidth - d.clientWidth; })()`);
+      uguale(oltre, 0, 'le righe lunghe del confronto devono andare a capo');
     },
   },
   {
@@ -793,6 +796,12 @@ module.exports = [
       await H.attendi(`innerWidth < 1000`, 'finestra di nuovo piccola');
       await H.sleep(400);
       uguale(await zoom(), scelto, 'ingrandimento scelto a mano');
+      // Chiuso il progetto, nella barra del PDF non resta niente di quello di prima.
+      const pagina = () => H.js(`document.getElementById('pdf-page').textContent`);
+      uguale(await pagina(), '1 / 1', 'numero di pagina');
+      H.menu('close-project');
+      await H.attendi(`!document.getElementById('welcome').hidden`, 'schermata iniziale');
+      uguale(await zoom() + await pagina(), '', 'barra del PDF senza un progetto');
     },
   },
   {
@@ -803,8 +812,21 @@ module.exports = [
     async esegui(H) {
       await H.attendi(`/correggi gli errori/.test(document.getElementById('pdf-empty').textContent)`, 'il riquadro vuoto deve dire che il PDF non è stato creato');
       assert.ok(await H.js(`document.getElementById('pdf-download').disabled`), 'senza PDF non si può scaricare');
-      const spenti = () => H.js(`['btn-compile', 'btn-compile-menu', 'btn-history'].map(id => document.getElementById(id).disabled).join()`);
-      uguale(await spenti(), 'false,false,false', 'comandi con un progetto aperto');
+      const zoom = `[...document.querySelectorAll('.pdf-toolbar .icon-btn')]`;
+      assert.ok(await H.js(`${zoom}.length === 4 && ${zoom}.every(b => b.disabled)`), 'senza PDF lo zoom deve essere spento');
+      const comandi = ['#btn-sidebar', '#btn-compile', '#btn-compile-menu', '#btn-history',
+        ...['export-zip', 'word-count', 'history', 'close-project'].map((a) => `#project-menu [data-action="${a}"]`)];
+      const accesi = () => H.js(`${JSON.stringify(comandi)}.filter(s => !document.querySelector(s).disabled).length`);
+      uguale(await accesi(), comandi.length, 'comandi accesi con un progetto aperto');
+      // «Inserisci figura»: il clic su una scritta porta al suo campo.
+      await H.js(`document.querySelector('#formatbar [title^="Figura"]').click()`);
+      await H.attendi(`document.querySelectorAll('.fb-form label').length === 4`, 'riquadro della figura');
+      uguale(await H.js(`[...document.querySelectorAll('.fb-form label')].map(l => { l.click(); return l.control && l.control === document.activeElement; }).join()`), 'true,true,true,true', 'campi legati alle scritte');
+      H.tasto('Escape');
+      await H.js(`document.querySelector('#formatbar [title^="Tabella"]').click()`);
+      await H.attendi(`!!document.querySelector('.fb-grid')`, 'riquadro della tabella');
+      uguale(await H.js(`[...document.querySelectorAll('.fb-grid > *')].filter(c => { const r = c.getBoundingClientRect(); return r.width === 20 && r.height === 20; }).length`), 64, 'caselle della griglia della tabella');
+      H.tasto('Escape');
       // Le finestre di dialogo si aprono dall'inizio, anche se quella di prima era scorsa.
       H.win().setContentSize(900, 560);
       H.menu('settings');
@@ -818,7 +840,12 @@ module.exports = [
       await H.js(`document.querySelector('.modal button').click()`);
       H.menu('close-project');
       await H.attendi(`!document.getElementById('welcome').hidden`, 'schermata iniziale');
-      uguale(await spenti(), 'true,true,true', 'comandi senza un progetto');
+      uguale(await accesi(), 0, 'comandi accesi senza un progetto');
+      const nascosta = await H.js(`document.getElementById('workspace').classList.contains('sidebar-hidden')`);
+      H.menu('toggle-sidebar');
+      await H.sleep(200);
+      uguale(await H.js(`document.getElementById('workspace').classList.contains('sidebar-hidden')`), nascosta, 'barra laterale senza un progetto');
+      assert.ok(await H.js(`(() => { const r = document.querySelector('.recent-item').getBoundingClientRect(); return r.height > 0 && r.bottom <= document.getElementById('welcome').getBoundingClientRect().bottom; })()`), 'nella finestra minima il progetto recente si deve vedere senza scorrere');
     },
   },
   {

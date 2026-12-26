@@ -33,10 +33,11 @@ const CSS = `
 .hp-file .hp-k { font-family: var(--font-mono); font-weight: 700; margin-right: 4px; }
 .hp-k-add { color: var(--accent-text); } .hp-k-mod { color: var(--warning-text); } .hp-k-del { color: var(--error-text); }
 .hp-diff { flex: 1; overflow: auto; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; }
-.hp-row { display: flex; white-space: pre; min-width: max-content; }
+.hp-row { display: flex; }
 .hp-num { flex: 0 0 52px; text-align: right; padding: 0 8px; color: var(--text-dim); user-select: none; border-right: 1px solid var(--border); box-sizing: border-box; }
 .hp-sign { flex: 0 0 18px; text-align: center; color: var(--text-dim); user-select: none; }
-.hp-text { flex: 1; padding-right: 12px; }
+/* Le righe vanno a capo: in LaTeX un paragrafo è spesso una riga sola, e la modifica resterebbe fuori dallo schermo. */
+.hp-text { flex: 1; min-width: 0; padding-right: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .hp-row.add { background: rgba(46, 160, 67, 0.2); }
 .hp-row.del { background: rgba(248, 81, 73, 0.2); }
 .hp-row.add .hp-sign { color: var(--accent-text); } .hp-row.del .hp-sign { color: var(--error-text); }

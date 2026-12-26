@@ -102,7 +102,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 #toolbar .tb-btn.primary:hover { background: var(--accent-hover); }
 .tb-btn.primary.running .compile-icon { animation: spin 1s linear infinite; display: inline-block; }
 .tb-btn.primary.running { background: #5a6470; }
-#toolbar :is(.tb-btn, .seg button):disabled, #pdf-download:disabled { opacity: 0.45; cursor: default; }
+#toolbar :is(.tb-btn, .seg button):disabled, #pdf-download:disabled, .pdf-toolbar .icon-btn:disabled { opacity: 0.45; cursor: default; }
+.pdf-toolbar .icon-btn:disabled:hover { background: transparent; color: var(--text-dim); }
 #toolbar .tb-btn:disabled:not(.primary):hover, .seg button:disabled:hover { background: transparent; }
 #toolbar .tb-btn.primary:disabled:hover { background: var(--accent); }
 /* progetto a sinistra, vista al centro della finestra, compilazione e app a destra */
@@ -141,7 +142,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
   display: block; width: 100%; padding: 7px 12px;
   border: 0; border-radius: 4px; background: transparent; text-align: left;
 }
-.dropdown button:hover { background: var(--hover); }
+.dropdown button:hover:not(:disabled) { background: var(--hover); }
+.dropdown button:disabled { opacity: 0.45; cursor: default; }
 .dropdown button.danger { color: var(--error-text); }
 .dropdown-sep { height: 1px; margin: 4px 2px; background: var(--border); }
 .dropdown-hint { margin: 4px 2px 0; padding: 7px 10px 5px; border-top: 1px solid var(--border); font-size: 11px; line-height: 1.4; color: var(--text-dim); max-width: 240px; }
@@ -364,6 +366,13 @@ pre.log-body { padding: 8px 12px; font: 12px/1.45 var(--font-mono); white-space:
 .welcome-actions { margin-top: 14px; }
 :is(.welcome-actions, .settings-form) .tb-btn { border-color: var(--border); background: var(--panel-2); }
 :is(.welcome-actions, .settings-form) .tb-btn:hover { border-color: var(--accent); }
+/* Finestra bassa: modelli compatti, così i progetti recenti si vedono senza scorrere. */
+@media (max-height: 680px) {
+  .template-list { grid-template-columns: repeat(auto-fill, minmax(135px, 1fr)); }
+  .template { padding: 10px 12px; }
+  .template span { display: none; }
+  .welcome-card h2 { margin: 16px 0 8px; }
+}
 .recent-list { display: flex; flex-direction: column; }
 .recent-item {
   display: flex; flex-direction: column; padding: 8px 10px; border: 0; border-radius: 6px;

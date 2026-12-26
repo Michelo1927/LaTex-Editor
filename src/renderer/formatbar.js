@@ -147,6 +147,9 @@ const CSS = `
 .fb-menu-item:focus-visible{background:var(--selected)}
 .fb-form{display:grid;grid-template-columns:auto 1fr;gap:6px 8px;align-items:center;width:300px;max-width:100%}
 .fb-form label{color:var(--text-dim);font-size:12px}
+.fb-measure{display:flex;align-items:center;gap:8px}
+.fb-measure input{flex:0 1 80px;min-width:0}
+.fb-hint{color:var(--text-dim);font-size:12px}
 .fb-actions{grid-column:1/3;display:flex;justify-content:flex-end;gap:6px;margin-top:2px}
 .fb-primary{height:26px;padding:0 12px;border:0;border-radius:calc(var(--radius) - 2px);background:var(--accent);color:#fff;font:inherit;font-size:13px;cursor:pointer}
 .fb-primary:hover{background:var(--accent-hover,var(--accent))}
@@ -451,6 +454,8 @@ export function createFormatBar(container, { getView, getImages, getIndex, onZot
     const form = mk('div', 'fb-form');
     const field = (label, input) => {
       const l = mk('label', '', label);
+      input.id = `fb-fig-${id}-${form.childElementCount}`;
+      l.htmlFor = input.id;
       form.append(l, input);
       return input;
     };
@@ -470,8 +475,14 @@ export function createFormatBar(container, { getView, getImages, getIndex, onZot
     width.step = '0.05';
     width.value = '0.8';
     field('Larghezza', width);
+    const hint = mk('span', 'fb-hint', '1 = tutta la riga');
+    hint.id = `${width.id}-nota`;
+    width.setAttribute('aria-describedby', hint.id);
+    const cell = mk('div', 'fb-measure');
+    width.replaceWith(cell);
+    cell.append(width, hint);
     const caption = field('Didascalia', Object.assign(mk('input'), { type: 'text' }));
-    const label = field('Label', Object.assign(mk('input'), { type: 'text', placeholder: 'fig:nome' }));
+    const label = field('Etichetta', Object.assign(mk('input'), { type: 'text', placeholder: 'fig:nome' }));
     let labelTouched = false;
     const suggest = () => {
       if (labelTouched) return;

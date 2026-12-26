@@ -151,7 +151,7 @@ const misura = () => {
     if (t && e.scrollWidth > e.clientWidth + 1 && ['hidden', 'clip'].includes(c.overflowX)) {
       esito.push([`testo tagliato, ${e.closest('[title]') ? 'con' : 'SENZA'} suggerimento`, `${nome(e)} «${t.slice(0, 40)}»`]);
     }
-    if (e.matches('button, input, select, a') && !e.title && !e.ariaLabel && !e.labels?.length && !/[\p{L}\d]/u.test(e.textContent + (e.placeholder || ''))) {
+    if (e.matches('button, input, select, a') && !e.title && !e.ariaLabel && !e.ariaLabelledByElements?.length && !e.labels?.length && !/[\p{L}\d]/u.test(e.textContent + (e.placeholder || ''))) {
       esito.push(['pulsante o campo senza nome', nome(e)]);
     }
     if (e.matches('button, input, select')) {
@@ -378,5 +378,7 @@ module.exports = [
       await f.finestra(m);
       await f.neiDueTemi('iniziale', async () => {});
     }
+    await clic(H, '#btn-project-menu');
+    await f.scatta('menu-senza-progetto');
   }),
 ];

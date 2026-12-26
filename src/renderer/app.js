@@ -268,7 +268,7 @@ function createPdfViewer() {
   pdf = new PdfViewer($('pdf-container'), { workerSrc: 'app://bundle/dist/pdf.worker.mjs' });
   applyPdfDark();
   pdf.onStatus(({ page, pageCount, scale }) => {
-    $('pdf-scale').textContent = Math.round(scale * 100) + '%';
+    $('pdf-scale').textContent = pageCount ? Math.round(scale * 100) + '%' : '';
     $('pdf-page').textContent = pageCount ? `${page} / ${pageCount}` : '';
   });
   pdf.onDoubleClick(syncInverse);
@@ -287,12 +287,15 @@ function setHasPdf(on, message = PDF_EMPTY) {
   $('pdf-empty').hidden = on;
   $('pdf-empty-text').textContent = message;
   $('pdf-empty-hint').hidden = message !== PDF_EMPTY;
-  $('pdf-download').disabled = !on;
+  for (const id of ['pdf-download', 'pdf-zoom-out', 'pdf-zoom-in', 'pdf-fit-width', 'pdf-fit-page']) $(id).disabled = !on;
+  document.querySelector('#project-menu [data-action="export-pdf"]').disabled = !on;
+  if (!on) $('pdf-scale').textContent = $('pdf-page').textContent = '';
 }
 
 /** Senza un progetto questi comandi non fanno niente: si vedono spenti. */
 function setProjectControls(on) {
-  for (const b of [$('btn-compile'), $('btn-compile-menu'), $('btn-history'), ...document.querySelectorAll('#layout-seg button')]) b.disabled = !on;
+  const menu = ['export-zip', 'word-count', 'history', 'close-project'].map((a) => document.querySelector(`#project-menu [data-action="${a}"]`));
+  for (const b of [$('btn-sidebar'), $('btn-compile'), $('btn-compile-menu'), $('btn-history'), ...document.querySelectorAll('#layout-seg button'), ...menu]) b.disabled = !on;
 }
 
 // ----------------------------------------------------------------- ricerca nel PDF
@@ -408,7 +411,7 @@ function setupPdfContextMenu() {
       const target = await pdf.selectionTarget();
       const oneLine = text.replace(/\s+/g, ' ').trim();
       items.push({ label: 'Copia', run: () => navigator.clipboard.writeText(text).catch((err) => toast(errMsg(err), 'error')) });
-      if (target) items.push({ label: 'Mostra nel LaTeX', run: () => syncInverse(target) });
+      if (target) items.push({ label: 'Mostra nel sorgente', run: () => syncInverse(target) });
       if (state.project && oneLine.length <= 200) {
         items.push({ label: 'Cerca nel progetto', run: () => {
           setSidebarHidden(false);
@@ -419,7 +422,7 @@ function setupPdfContextMenu() {
     } else {
       const target = await pdf.targetAt(clientX, clientY);
       if (!target) return;
-      items.push({ label: 'Mostra nel LaTeX', run: () => syncInverse(target) });
+      items.push({ label: 'Mostra nel sorgente', run: () => syncInverse(target) });
     }
     showContextMenu(items, clientX, clientY);
   });
@@ -517,6 +520,7 @@ async function showWelcome() {
     b.innerHTML = '<strong></strong><span></span>';
     b.querySelector('strong').textContent = t.name;
     b.querySelector('span').textContent = t.description;
+    b.title = t.description; // nella finestra bassa la descrizione è nascosta
     b.onclick = () => newProject(t.id);
     list.appendChild(b);
   }
@@ -1857,15 +1861,15 @@ const actions = {
   },
   'word-count': showWordCount,
   'show-outline': () => { setSidebarHidden(false); selectSide('outline'); },
-  'toggle-sidebar': () => setSidebarHidden(!state.settings.sidebarHidden),
+  'toggle-sidebar': () => state.project && setSidebarHidden(!state.settings.sidebarHidden),
   'toggle-fullscreen': () => api.window.toggleFullScreen(),
   history: () => ($('history-view').hidden ? openHistory() : closeHistory()),
   'history-label': labelVersion,
   'zotero-cite': zoteroCite,
   'zotero-library': zoteroLibrary,
-  'layout-split': () => setLayout('split'),
-  'layout-editor': () => setLayout('editor'),
-  'layout-pdf': () => setLayout('pdf'),
+  'layout-split': () => state.project && setLayout('split'),
+  'layout-editor': () => state.project && setLayout('editor'),
+  'layout-pdf': () => state.project && setLayout('pdf'),
 };
 
 function runAction(a) {

@@ -779,11 +779,11 @@ export class PdfViewer {
   }
 
   _zoomCentered(s) {
-    this._fit = false;
     if (!this._doc) {
       this._scale = clampScale(s);
       return;
     }
+    this._fit = false;
     this._applyScale(s, this._container.clientWidth / 2, this._container.clientHeight / 2);
   }
 
