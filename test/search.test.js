@@ -81,3 +81,19 @@ test('replace: preserves line endings, writes only changed, $1', async () => {
   assert.strictEqual(r2.count, 1);
   assert.strictEqual(fs.readFileSync(path.join(dir, 'sec/a.tex'), 'utf8'), 'X$1\nFoo\no-fo-\nà X$1 è\n');
 });
+
+test('replace: dice quali file non ha potuto leggere o scrivere', async () => {
+  const dir = makeProject();
+  for (const f of ['x.tex', 'y.tex', 'z.tex']) fs.writeFileSync(path.join(dir, f), 'gufo');
+  const { readFile, rename } = fs.promises;
+  const errore = (code) => Object.assign(new Error(code), { code });
+  fs.promises.readFile = async (p, ...a) => { if (/x\.tex$/.test(p)) throw errore('EBUSY'); return readFile(p, ...a); };
+  fs.promises.rename = async (da, a) => { if (/y\.tex$/.test(a)) throw errore('ENOSPC'); return rename(da, a); };
+  try {
+    const r = await replaceInProject(dir, ['x.tex', 'y.tex', 'z.tex', 'sparito.tex'], { query: 'gufo', replacement: 'civetta' });
+    assert.deepStrictEqual(r, { files: ['z.tex'], count: 1, skipped: ['x.tex', 'y.tex'] });
+  } finally {
+    Object.assign(fs.promises, { readFile, rename });
+  }
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'y.tex'), 'utf8'), 'gufo');
+});

@@ -1017,6 +1017,7 @@ async function renamePath(oldRel, newRel) {
       await api.fs.rename(oldRel, newRel);
       editor.renameDoc(oldRel, newRel);
       tabs.rename(oldRel, newRel);
+      for (const c of citing) c.path = moved(c.path);
       // Anche le lettere scritte durante la rinomina vanno salvate con il nome nuovo.
       state.dirty = new Set([...state.dirty].map(moved));
       for (const m of [state.sources, state.revs]) {
@@ -1605,6 +1606,8 @@ async function labelVersion() {
 }
 
 // ================================================================= fase 2: Zotero
+const citing = new Set(); // citazioni in attesa di Zotero: { path }, che segue il file se cambia nome
+
 async function zoteroCite() {
   const project = state.project;
   if (!project) return;
@@ -1613,21 +1616,36 @@ async function zoteroCite() {
     toast('Apri un file .tex per inserire una citazione', 'info');
     return;
   }
+  const target = { path };
+  citing.add(target);
   try {
     const st = await api.zotero.status();
     if (!st.running) throw new Error('Zotero non è aperto. Avvialo e riprova.');
     if (!st.betterBibtex) throw new Error('Per inserire citazioni serve il plugin Better BibTeX in Zotero.');
     setStatus('Scegli i riferimenti nella finestra di Zotero…');
     const { keys, bib } = await api.zotero.pick();
-    if (state.project !== project) throw new Error('Citazione non inserita: intanto è stato aperto un altro progetto.');
+    const stay = () => { // da ricontrollare dopo ogni attesa: anche l'altro progetto può avere un file con lo stesso nome
+      if (state.project !== project) throw new Error('Citazione non inserita: intanto è stato aperto un altro progetto.');
+    };
+    stay();
     if (!keys.length) { setStatus('Nessuna citazione scelta'); return; }
+    const cite = `\\cite{${keys.join(',')}}`;
+    const lost = () => new Error(`${cite} non inserita: ${target.path} non c'è più o non si può aprire.`);
+    await refreshTree();
+    stay();
+    if (!fileExists(target.path)) throw lost();
     const r = await mergeBib(bib);
-    if (editor.currentPath !== path) await openFile(path);
-    editor.insertText(`\\cite{${keys.join(',')}}`);
+    stay();
+    if (editor.currentPath !== target.path && fileExists(target.path)) await openFile(target.path);
+    stay();
+    if (editor.currentPath !== target.path) throw lost(); // mai in un altro file
+    editor.insertText(cite);
     setStatus(r.added.length ? `Aggiunte ${r.added.length} voci a ${r.bibFile}` : 'Citazione inserita', 'ok');
   } catch (e) {
-    setStatus('Zotero non disponibile', 'err');
+    setStatus('Citazione non inserita', 'err');
     toast(errMsg(e), 'error', 7000);
+  } finally {
+    citing.delete(target);
   }
 }
 

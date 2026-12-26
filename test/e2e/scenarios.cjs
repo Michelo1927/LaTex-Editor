@@ -632,6 +632,119 @@ module.exports = [
     },
   },
   {
+    nome: 'zotero-project-changed-after-pick',
+    prepara(H) {
+      dueProgetti(H);
+      const zotero = require(path.join(H.appDir, 'src', 'main', 'zotero.js'));
+      zotero.status = async () => ({ running: true, betterBibtex: true });
+      zotero.pickCitation = async () => {
+        // Da qui l'albero di A si rilegge con calma, come in una cartella grande o in rete.
+        const project = require(path.join(H.appDir, 'src', 'main', 'project.js'));
+        const { listTree } = project;
+        project.listTree = async (dir, ...altro) => {
+          if (dir === H.dir('A')) await H.sleep(2500);
+          return listTree(dir, ...altro);
+        };
+        H.scelto = true;
+        return { keys: ['rossi'], bib: '@article{rossi,\n  title = {X}\n}\n' };
+      };
+    },
+    async esegui(H) {
+      await H.pronto('A', 'TESTO DI A');
+      H.menu('zotero-cite');
+      assert.ok(await H.aspetta(() => H.scelto, 3000), 'il selettore di Zotero non si è aperto');
+      await H.sleep(300);
+      H.apri(H.dir('B'));
+      await H.pronto('B', 'TESTO DI B');
+      await H.sleep(3500);
+      uguale(await H.testo(), doc('TESTO DI B'), "l'editor del progetto B non deve cambiare");
+      assert.ok(!H.esiste('B/references.bib'), 'in B non deve comparire references.bib');
+    },
+  },
+  {
+    nome: 'zotero-file-moved',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('PRINCIPALE'), 'capitolo.tex': 'CAP\n' });
+      const zotero = require(path.join(H.appDir, 'src', 'main', 'zotero.js'));
+      zotero.status = async () => ({ running: true, betterBibtex: true });
+      zotero.pickCitation = () => new Promise((scegli) => { H.scegli = () => scegli({ keys: ['rossi'], bib: '@article{rossi,\n  title = {X}\n}\n' }); });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      const apri = async (f, testo) => {
+        await H.js(`document.querySelector('.tree-item[data-path="${f}"]').click()`);
+        await testoEditor(H, testo, 'testo di ' + f);
+      };
+      const cita = async () => {
+        H.scegli = null;
+        H.menu('zotero-cite');
+        assert.ok(await H.aspetta(() => H.scegli, 3000), 'il selettore di Zotero non si è aperto');
+      };
+      // Mentre si sceglie il file cambia nome e se ne apre un altro: la citazione segue il file.
+      await apri('capitolo.tex', 'CAP\n');
+      await cita();
+      await H.fuoco();
+      await menuAlbero(H, 'capitolo.tex', 'Rinomina');
+      await H.attendi(`document.activeElement.classList.contains('tree-rename')`, 'campo di rinomina');
+      await H.win().webContents.insertText('intro');
+      H.tasto('Return');
+      await H.attendi(`!!document.querySelector('.tree-item[data-path="intro.tex"]')`, 'file rinominato');
+      await apri('main.tex', doc('PRINCIPALE'));
+      H.scegli();
+      assert.ok(await H.aspetta(() => /\\cite\{rossi\}/.test(H.leggi('P/intro.tex')), 5000), `la citazione deve arrivare in intro.tex, che contiene: ${H.leggi('P/intro.tex')}`);
+      uguale(H.leggi('P/main.tex'), doc('PRINCIPALE'), 'main.tex non deve cambiare');
+      assert.ok(!H.esiste('P/capitolo.tex'), 'il vecchio nome non deve ricomparire');
+      // Il file sparisce: un avviso, e niente negli altri file.
+      await cita();
+      await apri('main.tex', doc('PRINCIPALE'));
+      fs.rmSync(H.dir('P/intro.tex'));
+      H.scegli();
+      await H.attendi(`[...document.querySelectorAll('.toast')].some(t => /rossi.*non inserita.*intro\\.tex/.test(t.textContent))`, 'avviso che la citazione non è stata inserita');
+      await H.sleep(1000);
+      uguale(await H.testo(), doc('PRINCIPALE'), 'il testo di main.tex non deve cambiare');
+    },
+  },
+  {
+    nome: 'replace-skipped-files',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('gufo'), 'bloccato.tex': 'gufo\n' });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'gufo');
+      await H.js(`(() => { window.confirm = () => true; document.querySelector('#sidebar [data-side="search"]').click();
+        const [cerca, metti] = document.querySelectorAll('#side-search .sp-input'); metti.value = 'civetta'; cerca.value = 'gufo'; cerca.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await H.attendi(`/2 risultati/.test(document.querySelector('.sp-status').textContent)`, 'risultati');
+      const { rename } = fs.promises;
+      fs.promises.rename = async (da, a) => { if (/bloccato\.tex$/.test(a)) throw Object.assign(new Error('pieno'), { code: 'ENOSPC' }); return rename(da, a); };
+      await H.js(`document.querySelector('#side-search .sp-btn').click()`);
+      await H.attendi(`/sostituzion/.test(document.querySelector('.sp-status').textContent)`, 'esito della sostituzione');
+      fs.promises.rename = rename;
+      assert.match(await H.js(`document.querySelector('.sp-status').textContent`), /1 sostituzione in 1 file.*Non modificati.*: bloccato\.tex/s);
+      uguale(H.leggi('P/bloccato.tex'), 'gufo\n', 'il file bloccato');
+    },
+  },
+  {
+    nome: 'rename-project-old-history',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('VECCHIO') });
+      fs.mkdirSync(H.dir('Q'), { recursive: true });
+      fs.writeFileSync(path.join(H.dir('Q'), 'main.tex'), doc('NUOVO'));
+    },
+    async esegui(H) {
+      await H.pronto('P', 'VECCHIO');
+      await H.js(`api.history.snapshot('Del vecchio progetto')`);
+      H.menu('close-project');
+      await H.attendi(`!document.getElementById('welcome').hidden`, 'schermata iniziale');
+      // P sparisce e Q, mai aperto (quindi senza cronologia), prende il suo nome.
+      fs.renameSync(H.dir('P'), H.dir('P-via'));
+      await H.js(`api.projects.rename(${JSON.stringify(H.dir('Q'))}, 'P')`);
+      H.apri(H.dir('P'));
+      await H.pronto('P', 'NUOVO');
+      const etichette = await H.js(`api.history.list().then(l => l.map(v => v.label).filter(Boolean).join())`);
+      uguale(etichette, '', 'etichette ereditate dal vecchio progetto');
+    },
+  },
+  {
     nome: 'restore-needs-backup',
     prepara(H) {
       unProgetto(H, { 'main.tex': doc('PRIMA') });

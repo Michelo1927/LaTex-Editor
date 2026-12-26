@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { parseDiagnostics, locatePackages } = require('../src/main/logparser');
+const { parseDiagnostics, locatePackages, locateRunaway } = require('../src/main/logparser');
 
 const projectDir = 'D:\\proj\\thesis';
 
@@ -222,4 +222,50 @@ test('avvisi dei pacchetti: riga del file principale che li carica', () => {
   assert.deepStrictEqual(src('tikz.sty'), { file: 'main.tex', line: 4 });
   assert.strictEqual(src('shellesc.sty'), undefined);
   assert.strictEqual(src('unico.tex'), undefined);
+});
+
+// Graffa mai chiusa: TeX se ne accorge a file finito e non dice la riga (log veri di Tectonic).
+async function graffa(log, stderr, sorgenti) {
+  const trovati = parseDiagnostics({ log: log.join('\n'), stderr, projectDir, files: Object.keys(sorgenti), mainFile: 'main.tex' });
+  return (await locateRunaway(trovati, (f) => {
+    if (sorgenti[f] == null) throw new Error('non si legge');
+    return sorgenti[f];
+  })).map(({ file, line, severity }) => ({ file, line, severity }));
+}
+
+test('graffa mai chiusa: la riga è quella in cui si apre', async () => {
+  const log = ['(main.tex (article.cls', '(size10.clo', ')', ') (ts1cmr.fd', ')', ')', 'Runaway argument?',
+    '{due parole e (ancora). \\par Tre \\textbf {bene}. \\end {document} ', '! File ended while scanning use of \\textbf .',
+    '<inserted text> ', '                \\par ', '<*> ', '    ', 'No pages of output.'];
+  const testo = 'Uno \\textbf{due parole e (ancora)}.\n\nDue \\textbf{due parole % nota {\ne (ancora).\n\nTre \\textbf{bene}.\n\\end{document}\n';
+  assert.deepStrictEqual(await graffa(log, 'error: !File ended while scanning use of \\textbf \n', { 'main.tex': testo }),
+    [{ file: 'main.tex', line: 3, severity: 'error' }]);
+  // Testo che non si ritrova nel sorgente: si va alla prima graffa mai chiusa.
+  assert.deepStrictEqual(await graffa(log, '', { 'main.tex': 'a \\{ {b}\n\\emph{altro\n' }), [{ file: 'main.tex', line: 2, severity: 'error' }]);
+  // Niente da trovare, o file che non si legge: almeno il file è giusto.
+  assert.deepStrictEqual(await graffa(log, '', { 'main.tex': 'niente\n' }), [{ file: 'main.tex', line: null, severity: 'error' }]);
+  assert.deepStrictEqual(await graffa(log, '', { 'main.tex': null }), [{ file: 'main.tex', line: null, severity: 'error' }]);
+});
+
+test('graffa mai chiusa in un file incluso: non la riga dell\'\\input', async () => {
+  const log = ['(main.tex (article.cls', ')', ' (cap/uno)', 'Runaway argument?', '{questo testo molto lungo che TeX a un certo punto\\ETC.',
+    '! File ended while scanning use of \\emph .', '<inserted text> ', '                \\par ', 'l.4 \\input{cap/uno}', '               ', 'No pages of output.'];
+  assert.deepStrictEqual(await graffa(log, 'error: main.tex:4: File ended while scanning use of \\emph \n', {
+    'main.tex': 'x\n',
+    'cap/uno.tex': 'Riga uno.\n\nVedi \\emph{questo testo molto lungo\nche TeX a un certo punto smette di scrivere.\n',
+  }), [{ file: 'cap/uno.tex', line: 3, severity: 'error' }]);
+});
+
+test('graffa mai chiusa: un file incluso già finito bene non c\'entra', async () => {
+  const log = ['(main.tex (article.cls', ')', ' (cap/uno)', '[1]', 'Runaway argument?', '{testo di un pacchetto ',
+    '! File ended while scanning use of \\foo .', '<inserted text> ', '                \\par ', 'l.40 \\bar', '', 'No pages of output.'];
+  assert.deepStrictEqual(await graffa(log, '', { 'main.tex': 'x\n', 'cap/uno.tex': 'a {b\n' }), [{ file: 'main.tex', line: 40, severity: 'error' }]);
+});
+
+test('graffa mai chiusa: un testo di 79 caratteri non si unisce all\'errore', async () => {
+  const testo = ('{' + 'parola '.repeat(20)).slice(0, 79);
+  const log = ['(main.tex', ')', 'Runaway argument?', testo, '! File ended while scanning use of \\emph .', '<*> ', '',
+    'LaTeX Warning: There were undefined references.', ''];
+  const trovati = await graffa(log, '', { 'main.tex': 'uno\n\\emph{' + 'parola '.repeat(20) + '\n' });
+  assert.deepStrictEqual(trovati.map((d) => `${d.severity} ${d.line}`), ['error 2', 'warning null']);
 });

@@ -7,7 +7,7 @@ const { pathToFileURL } = require('url');
 
 const project = require('./project');
 const tectonic = require('./tectonic');
-const { parseDiagnostics, locatePackages } = require('./logparser');
+const { parseDiagnostics, locatePackages, locateRunaway } = require('./logparser');
 const synctex = require('./synctex');
 const { templates } = require('./templates');
 const archive = require('./archive');
@@ -139,10 +139,10 @@ const historyDir = (dir) => path.join(app.getPath('userData'), 'history', dirHas
 /** La cronologia sta sotto il percorso del progetto: se il progetto cambia nome deve seguirlo. */
 async function moveHistory(from, to) {
   const [src, dest] = [historyDir(from), historyDir(to)];
-  if (src === dest || !fs.existsSync(src)) return;
+  if (src === dest) return;
   // Versioni di un vecchio progetto che stava in quel percorso: si mettono da parte, non si mescolano.
   if (fs.existsSync(dest)) await fs.promises.rename(dest, `${dest}-${Date.now()}`);
-  await fs.promises.rename(src, dest);
+  if (fs.existsSync(src)) await fs.promises.rename(src, dest);
 }
 
 function dirHash(dir) {
@@ -379,9 +379,10 @@ async function compileResult(p, res) {
   try {
     const files = project.flattenFiles(await project.listTree(p.dir));
     const mainText = await project.readText(p.dir, p.mainFile).catch(() => '');
-    diagnostics = tidyDiagnostics(parseDiagnostics({
+    const found = parseDiagnostics({
       log, stderr: res.stderr || '', projectDir: p.dir, files, mainFile: p.mainFile,
-    }));
+    });
+    diagnostics = tidyDiagnostics(await locateRunaway(found, (rel) => project.readText(p.dir, rel)));
     diagnostics = locatePackages(diagnostics, { files, mainFile: p.mainFile, mainText });
   } catch (e) {
     console.error('Errore nel parser del log:', e);

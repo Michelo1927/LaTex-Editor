@@ -240,7 +240,21 @@ function createHistory({ storeDir }) {
       if (!version) throw new Error('Versione non trovata');
       const rels = Object.keys(version.files);
       for (const rel of rels) safeJoin(projectDir, rel); // validate all first
-      for (const rel of rels) await writeOut(projectDir, version, rel);
+      for (const rel of rels) {
+        await fs.promises.access(path.join(blobDir, version.files[rel])).catch(() => {
+          throw new Error(`Non ho ripristinato niente: manca il contenuto di ${rel}`);
+        });
+      }
+      for (const [i, rel] of rels.entries()) {
+        try {
+          await writeOut(projectDir, version, rel);
+        } catch (e) {
+          if (!i) throw new Error(`Non ho ripristinato niente: ${rel} non si può scrivere (${e.message})`);
+          const done = rels.slice(0, Math.min(i, 5)).join(', ') + (i > 5 ? ` e altri ${i - 5}` : '');
+          throw new Error(`Ripristino a metà: ${rel} non si può scrivere (${e.message}). `
+            + `Già ripristinati ${i} file su ${rels.length}: ${done}. Gli altri sono rimasti com'erano.`);
+        }
+      }
       return rels;
     });
   }

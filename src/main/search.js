@@ -36,7 +36,7 @@ function resolveSafe(projectDir, rel) {
   return full;
 }
 
-async function readText(projectDir, rel) {
+async function readText(projectDir, rel, onError = () => {}) {
   const full = resolveSafe(projectDir, rel);
   if (!full) return null;
   try {
@@ -45,7 +45,8 @@ async function readText(projectDir, rel) {
     const { text, encoding, bom } = decode(await fs.promises.readFile(full));
     if (text.indexOf('\0') !== -1) return null;
     return { full, text, encoding, bom };
-  } catch {
+  } catch (e) {
+    if (e.code !== 'ENOENT') onError(e);
     return null;
   }
 }
@@ -100,15 +101,17 @@ async function searchProject(projectDir, relFiles, opts = {}) {
   return { results, truncated };
 }
 
+/** skipped: i file rimasti com'erano perché non si leggono o non si scrivono. */
 async function replaceInProject(projectDir, relFiles, opts = {}) {
-  if (!opts.query) return { files: [], count: 0 };
+  if (!opts.query) return { files: [], count: 0, skipped: [] };
   const re = buildRegex(opts);
   const replacement = typeof opts.replacement === 'string' ? opts.replacement : '';
   const changed = [];
+  const skipped = [];
   let count = 0;
   const files = [...new Set(relFiles || [])].sort();
   for (const rel of files) {
-    const f = await readText(projectDir, rel);
+    const f = await readText(projectDir, rel, () => skipped.push(rel));
     if (!f) continue;
     let fileCount = 0;
     const out = splitLines(f.text).map(([line, eol]) => {
@@ -134,13 +137,14 @@ async function replaceInProject(projectDir, relFiles, opts = {}) {
       try {
         await writeAtomic(f.full, encode(out, f));
       } catch {
+        skipped.push(rel);
         continue;
       }
       changed.push(rel);
       count += fileCount;
     }
   }
-  return { files: changed, count };
+  return { files: changed, count, skipped };
 }
 
 module.exports = { buildRegex, searchProject, replaceInProject };

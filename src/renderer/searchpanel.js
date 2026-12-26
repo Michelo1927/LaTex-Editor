@@ -250,8 +250,10 @@ export class SearchPanel {
     await this._searchNow();
     if (res && typeof res.count === 'number') {
       const fm = (res.files || []).length;
+      const skipped = res.skipped || [];
       this._setStatus(`${res.count} ${res.count === 1 ? 'sostituzione' : 'sostituzioni'} in ${fm} ${fm === 1 ? 'file' : 'file'}.`
-        + (this.lastData && this.lastData.results.length ? ' ' + this.status.textContent : ''), false);
+        + (this.lastData && this.lastData.results.length ? ' ' + this.status.textContent : '')
+        + (skipped.length ? `\nNon modificati, perché non si possono leggere o scrivere: ${skipped.join(', ')}` : ''), skipped.length);
     }
   }
 }

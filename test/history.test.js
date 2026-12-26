@@ -177,3 +177,22 @@ test('prima di un ripristino: se un file da sostituire non si può salvare la ve
   fs.rmSync(path.join(proj, 'main.tex'));
   await assert.doesNotReject(hist.snapshot(proj, [], { required: ['main.tex'] })); // cancellato: niente da perdere
 });
+
+test('ripristina tutto: se si ferma a metà dice cosa è già cambiato', async () => {
+  const { proj, store, hist } = setup();
+  for (const f of ['a.tex', 'b.tex', 'c.tex']) write(proj, f, 'prima ' + f);
+  const v = await hist.snapshot(proj, ['a.tex', 'b.tex', 'c.tex']);
+  const leggi = (f) => fs.readFileSync(path.join(proj, f), 'utf8');
+  for (const f of ['a.tex', 'b.tex', 'c.tex']) write(proj, f, 'dopo');
+  // Al posto di b.tex c'è una cartella: non si può scrivere.
+  fs.rmSync(path.join(proj, 'b.tex'));
+  fs.mkdirSync(path.join(proj, 'b.tex', 'x'), { recursive: true });
+  await assert.rejects(hist.restoreAll(proj, v.id), /Ripristino a metà: b\.tex.*Già ripristinati 1 file su 3: a\.tex\./);
+  assert.strictEqual(leggi('a.tex'), 'prima a.tex');
+  assert.strictEqual(leggi('c.tex'), 'dopo');
+  // Se manca un contenuto si scopre prima di cominciare: non cambia niente.
+  write(proj, 'a.tex', 'dopo');
+  fs.rmSync(path.join(store, 'blobs', v.files['c.tex']));
+  await assert.rejects(hist.restoreAll(proj, v.id), /Non ho ripristinato niente.*c\.tex/);
+  assert.strictEqual(leggi('a.tex'), 'dopo');
+});

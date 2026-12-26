@@ -69,6 +69,7 @@ function fileResolver(files, mainFile) {
   return { resolve, spaced };
 }
 
+const UNCLOSED_RE = /^File ended while scanning/; // graffa o ambiente mai chiusi
 const BOX_RE = /^(Overfull|Underfull) \\[hv]box/;
 
 /**
@@ -90,7 +91,9 @@ function unwrap(text) {
   const out = [];
   for (let i = 0; i < raw.length; i++) {
     let line = raw[i];
-    while (line.length === MAX_PRINT_LINE && i + 1 < raw.length && raw[i + 1] !== '') {
+    // Il testo di un argomento rimasto aperto può essere lungo giusto così: sotto comincia l'errore.
+    const complete = /^Runaway /.test(raw[i - 1] || '') && /^! /.test(raw[i + 1] || '');
+    while (!complete && line.length === MAX_PRINT_LINE && i + 1 < raw.length && raw[i + 1] !== '') {
       line += raw[++i];
     }
     out.push(line);
@@ -175,11 +178,28 @@ function parseLog(logText, projectDir, { resolve, spaced }) {
   };
   const file = () => named(currentFile(stack));
   let lastClosed = null; // ultimo file del progetto chiuso
-  const onClose = (tok) => { if (isKnown(tok)) lastClosed = named(tok); };
+  let lastText = ''; // ultima riga non vuota
+  let ended = null; // ultimo file chiuso, se è del progetto
+  let runaway = null; // testo di un argomento rimasto aperto alla fine di quel file
+  const onClose = (tok) => {
+    ended = isKnown(tok) ? named(tok) : null;
+    if (ended) lastClosed = ended;
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     let m;
+
+    // Il testo rimasto aperto sta sopra l'errore: le sue parentesi non sono file aperti o chiusi.
+    // Vale solo se il file si è chiuso proprio lì sopra (con \\scantokens il testo non viene da un file).
+    const justClosed = lastText.endsWith(')');
+    if (line.trim()) lastText = line.trimEnd();
+    if (/^Runaway (?:argument|definition|text|preamble)\?/.test(line)) {
+      let text = '';
+      for (let n = 0; n < 5 && i + 1 < lines.length && !lines[i + 1].startsWith('!'); n++) text += lines[++i];
+      runaway = justClosed ? text : null;
+      continue;
+    }
 
     // --- errors
     if (line.startsWith('!') && !/^!\s*==>/.test(line)) {
@@ -197,7 +217,11 @@ function parseLog(logText, projectDir, { resolve, spaced }) {
           break;
         }
       }
-      res.push({ severity: 'error', file: f, line: ln, message, raw: block.join('\n') });
+      // TeX se ne accorge a file finito, quando è già tornato in quello che lo include (o non è più in
+      // nessuno): la riga che scrive, se c'è, è quella dell'\input. Quella giusta la trova locateRunaway.
+      if (ended && runaway != null && UNCLOSED_RE.test(message)) res.push({ severity: 'error', file: ended, line: null, message, raw: block.join('\n'), runaway });
+      else res.push({ severity: 'error', file: f, line: ln, message, raw: block.join('\n') });
+      runaway = null;
       continue;
     }
 
@@ -267,6 +291,7 @@ function sameDiag(a, b) {
   const mb = normMsg(b.message);
   const msgMatch = ma === mb || ma.includes(mb) || mb.includes(ma);
   if (!msgMatch) return false;
+  if (a.runaway != null) return true; // stderr indica la riga dell'\input
   if (a.line != null && b.line != null && a.line !== b.line) return false;
   if (a.file && b.file && a.file !== b.file) return false;
   return true;
@@ -283,6 +308,7 @@ function parseDiagnostics({ log, stderr, projectDir, files, mainFile } = {}) {
   const add = (d) => {
     const dup = all.find((x) => sameDiag(x, d));
     if (dup) {
+      if (dup.runaway != null) return;
       if (dup.file == null && d.file != null) dup.file = d.file;
       if (dup.line == null && d.line != null) dup.line = d.line;
       if (dup.severity === 'info') dup.severity = d.severity;
@@ -319,4 +345,45 @@ function locatePackages(diagnostics, { files, mainFile, mainText }) {
   });
 }
 
-module.exports = { parseDiagnostics, locatePackages };
+/** Testo senza commenti, spazi e \\par (così TeX scrive le righe vuote); at[i]: posizione nell'originale. */
+function squeeze(text) {
+  let s = '';
+  const at = [];
+  for (const m of text.matchAll(/\\par(?![A-Za-z])|\\[^]|%.*|\s+|[^]/g)) {
+    const t = m[0];
+    if (t === '\\par' || t[0] === '%' || /\s$/.test(t)) continue;
+    for (let k = 0; k < t.length; k++) {
+      s += t[k];
+      at.push(m.index + k);
+    }
+  }
+  return { s, at };
+}
+
+/** Riga di text in cui comincia l'argomento rimasto aperto, o null. */
+function runawayLine(text, runaway) {
+  const { s, at } = squeeze(text);
+  const start = squeeze(runaway.replace(/\\ETC\.\s*$/, '').replace(/\^\^M/g, '')).s.slice(0, 60);
+  const open = []; // graffe mai chiuse
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '\\') i++;
+    else if (s[i] === '{') open.push(i);
+    else if (s[i] === '}') open.pop();
+  }
+  const found = [];
+  for (let i = start ? s.indexOf(start) : -1; i >= 0; i = s.indexOf(start, i + 1)) found.push(i);
+  // Lo stesso testo può esserci più volte: conta quello con la graffa mai chiusa.
+  const i = found.find((k) => open.includes(k)) ?? found.at(-1) ?? open[0];
+  return i == null ? null : text.slice(0, at[i]).split('\n').length;
+}
+
+/** Trova nel sorgente la riga degli errori «File ended while scanning». readText(file) può fallire. */
+async function locateRunaway(diagnostics, readText) {
+  return Promise.all(diagnostics.map(async ({ runaway, ...d }) => {
+    if (runaway == null) return d;
+    const text = await Promise.resolve(d.file).then(readText).catch(() => null);
+    return text == null ? d : { ...d, line: runawayLine(text, runaway) };
+  }));
+}
+
+module.exports = { parseDiagnostics, locatePackages, locateRunaway };

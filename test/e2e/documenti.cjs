@@ -220,7 +220,15 @@ module.exports = [
     files: { 'main.tex': doc('Testo \\textbf{in grassetto senza chiusura.\n\nAltro paragrafo.') },
     atteso: 'main.tex:3',
     messaggio: /File ended while scanning use of/,
-    difettoNoto: { cosa: 'l\'errore non ha file né riga e un clic non fa niente', errore: /deve portare a main\.tex:3, porta a main\.tex:1$/ },
+  }),
+  errore({
+    nome: 'graffa-non-chiusa-file-incluso',
+    files: {
+      'main.tex': doc('Prima \\textbf{bene}.\n\\input{parti/uno}\nDopo.'),
+      'parti/uno.tex': 'Un \\textbf{titolo} chiuso.\n\nPoi \\section{Perché di notte (e non\ndi giorno)\n\nAltro paragrafo.\n',
+    },
+    atteso: 'parti/uno.tex:3',
+    messaggio: /File ended while scanning use of/,
   }),
   errore({
     nome: 'ambiente-chiuso-male',
