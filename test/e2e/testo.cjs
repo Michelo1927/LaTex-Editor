@@ -39,6 +39,7 @@ const AZIONI = {
       await H.js('window.__saveAll()');
       await H.js(`api.history.snapshot(${JSON.stringify(nome)})`);
       S.etichette.push(nome);
+      S.fileAllora = { ...S.file };
     },
   },
   sostituisci: {
@@ -65,7 +66,15 @@ const AZIONI = {
     cosa: 'riporta tutto il progetto all\'ultima etichetta',
     canale: 'history:restoreAll',
     dopo: 'etichetta',
-    fai: (H, S) => ripristina(H, S, 'Ripristina tutto', Object.keys(S.file)),
+    async fai(H, S) {
+      // I file rinominati dopo l'etichetta ricompaiono con il nome di allora; quelli di adesso restano.
+      for (const p of S.parole) {
+        const allora = Object.keys(S.fileAllora).find((f) => S.fileAllora[f] === S.file[p.file]);
+        if (allora !== p.file && p.versioni < S.etichette.length) p.anche = allora;
+      }
+      S.file = { ...S.file, ...S.fileAllora };
+      await ripristina(H, S, 'Ripristina tutto', Object.keys(S.fileAllora));
+    },
     finito: (H) => fineRipristino(H),
   },
   zotero: {
@@ -172,6 +181,7 @@ function creaStato(H) {
     aperto: 'main.tex',
     parole: [], // { parola, file, quando, versioni, superata, tolta }, con le etichette di allora; vedi ripristinate()
     etichette: [],
+    fileAllora: {}, // S.file all'ultima etichetta
     sostituito: false,
     importato: false,
     azione: '',
@@ -230,9 +240,9 @@ function controllaDisco(S, cronologia) {
   const attesi = Object.keys(S.file).sort();
   for (const f of attesi) if (!testo[f]) problemi.push(`manca il file ${f}`);
   for (const f of trovati) if (!attesi.includes(f)) problemi.push(`file di troppo: ${f}`);
-  for (const { parola, file, quando, superata, tolta } of S.parole) {
+  for (const { parola, file, quando, superata, tolta, anche } of S.parole) {
     const volte = (testo[file] || '').split(parola).length - 1;
-    const altrove = trovati.filter((f) => f !== file && testo[f].includes(parola));
+    const altrove = trovati.filter((f) => f !== file && f !== anche && testo[f].includes(parola));
     const scritta = `«${parola}» (${quando})`;
     if (volte && tolta) problemi.push(`${scritta} è ancora in ${file}: il ripristino non ha avuto effetto`);
     if (volte > 1) problemi.push(`${scritta} compare ${volte} volte in ${file}`);
@@ -369,6 +379,7 @@ const PROVE = [
   'etichetta, scrivi, ripristina-file+scrivi',
   'etichetta, scrivi, ripristina-file+scrivi-a-lungo, scrivi',
   'etichetta, scrivi, scheda, scrivi, ripristina-tutto+scrivi-a-lungo',
+  'scrivi, etichetta, scrivi, rinomina-file, ripristina-tutto+scrivi, scheda, scrivi',
   'zotero+scrivi',
   'zotero+scrivi-a-lungo',
   'esterno, scrivi, esterno',

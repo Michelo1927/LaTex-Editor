@@ -36,6 +36,17 @@ const testoEditor = async (H, atteso, cosa, ms = 3000) => {
   uguale(await H.testo(), atteso, cosa);
 };
 
+/** «Salva una versione» con quel nome; dà l'avviso che compare. */
+async function salvaVersione(H, nome) {
+  H.menu('history-label');
+  await H.attendi(`!document.getElementById('modal-input').hidden && document.getElementById('modal-input').offsetParent`, 'richiesta del nome');
+  await H.js(`(() => { document.getElementById('modal-input').value = ${JSON.stringify(nome)};
+    [...document.querySelectorAll('.modal button')].find(b => b.textContent === 'Salva versione').click(); })()`);
+  const avviso = `[...document.querySelectorAll('.toast')].map(t => t.textContent).find(t => t.includes(${JSON.stringify(nome)}))`;
+  await H.attendi(`!!${avviso}`, 'esito della versione');
+  return H.js(avviso);
+}
+
 const menuAlbero = (H, file, voce) => H.js(`(() => {
   const r = document.querySelector('.tree-item[data-path=${JSON.stringify(file)}]');
   r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 50, clientY: 100 }));
@@ -795,27 +806,148 @@ module.exports = [
     },
   },
   {
+    nome: 'label-refused-if-save-fails',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('PRINCIPALE') });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      const { rename } = fs.promises;
+      fs.promises.rename = async (da, a) => { if (/main\.tex$/.test(a)) throw Object.assign(new Error('disco pieno'), { code: 'ENOSPC' }); return rename(da, a); };
+      await H.scrivi('ULTIME PAROLE ');
+      assert.match(await salvaVersione(H, 'Consegna'), /non salvata.*main\.tex/);
+      const etichette = () => H.js(`api.history.list().then(l => l.map(v => v.label).filter(Boolean))`);
+      assert.deepStrictEqual(await etichette(), [], 'nessuna versione con il testo vecchio');
+      fs.promises.rename = rename;
+      assert.match(await salvaVersione(H, 'Finale'), /"Finale" salvata$/);
+      const [{ id }] = await H.js(`api.history.list()`);
+      uguale(await H.js(`api.history.read(${JSON.stringify(id)}, 'main.tex')`), 'ULTIME PAROLE ' + doc('PRINCIPALE'), 'main.tex nella versione');
+    },
+  },
+  {
+    nome: 'open-file-fails',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('PRINCIPALE'), 'cap.tex': 'capitolo\n', 'foto.png': 'x' });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      const { readFile } = fs.promises;
+      fs.promises.readFile = async (f, ...a) => { if (/(cap\.tex|foto\.png)$/.test(f)) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }); return readFile(f, ...a); };
+      const spenta = () => H.js(`[...document.querySelectorAll('.fb-btn')].every(b => b.disabled)`);
+      for (const file of ['foto.png', 'cap.tex']) {
+        await H.js(`document.querySelector('.tree-item[data-path="main.tex"]').click()`);
+        await testoEditor(H, doc('PRINCIPALE'), 'main.tex aperto');
+        await H.js(`document.querySelector('.tree-item[data-path="${file}"]').click()`);
+        await H.attendi(`/non si riesce ad aprire/.test(document.getElementById('image-preview').textContent) && document.querySelector('#image-preview strong').textContent === '${file}'`, `avviso che ${file} non si apre`);
+        assert.match(await H.js(`document.getElementById('image-preview').textContent`), /altro programma/);
+        assert.ok(await spenta(), 'senza editor la barra di formattazione è spenta');
+        await H.scrivi('PERSO');
+        await H.sleep(1300);
+        uguale(H.leggi('P/main.tex'), doc('PRINCIPALE'), `main.tex dopo aver scritto sotto il nome di ${file}`);
+      }
+      fs.promises.readFile = readFile;
+      await H.js(`document.querySelector('#image-preview button').click()`);
+      await testoEditor(H, 'capitolo\n', 'cap.tex dopo «Riprova»');
+      assert.ok(!await spenta(), 'la barra di formattazione si riaccende');
+      await H.scrivi('NUOVO ');
+      await suDisco(H, 'P/cap.tex', 'NUOVO capitolo\n', 'cap.tex si può modificare');
+    },
+  },
+  {
+    nome: 'restore-all-after-rename',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('PRIMA'), 'cap.tex': 'capitolo\n' });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRIMA');
+      const avviso = `[...document.querySelectorAll('.toast')].map(t => t.textContent).find(t => /Ripristinati/.test(t))`;
+      const ripristina = async () => {
+        await H.js(`document.querySelectorAll('.toast').forEach(t => t.remove())`);
+        H.menu('history');
+        await H.attendi(`!!document.querySelector('.hp-item .hp-chip')`, 'cronologia');
+        await H.js(`window.confirm = () => true; [...document.querySelectorAll('.hp-item')].find(v => v.querySelector('.hp-chip')).click()`);
+        await H.sleep(200);
+        await H.js(`[...document.querySelectorAll('.hp-top button')].find(b => b.textContent === 'Ripristina tutto').click()`);
+        await H.attendi(`!!${avviso}`, 'esito del ripristino');
+        const testo = await H.js(avviso);
+        H.menu('history');
+        await H.sleep(200);
+        return testo;
+      };
+      await H.js(`api.history.snapshot('Consegna')`);
+      uguale(await ripristina(), 'Ripristinati 2 file.', 'avviso senza file in più');
+      const rinomina = async (da, a) => {
+        await menuAlbero(H, da, 'Rinomina');
+        await H.js(`(() => { const i = document.querySelector('.tree-rename'); i.value = ${JSON.stringify(a)};
+          i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); })()`);
+        await H.attendi(`!!document.querySelector('.tree-item[data-path=${JSON.stringify(a)}]')`, `${a} nell'albero`);
+      };
+      await rinomina('cap.tex', 'Cap.tex');
+      if (fs.existsSync(H.dir('P', 'cap.tex'))) { // maiuscole e minuscole sono lo stesso file
+        uguale(await ripristina(), 'Ripristinati 2 file.', 'avviso dopo aver cambiato solo le maiuscole');
+      }
+      await rinomina('main.tex', 'tesi.tex');
+      await H.attendi(`document.getElementById('current-file').textContent === 'tesi.tex'`, 'tesi.tex aperto');
+      const testo = await ripristina();
+      assert.match(testo, /Non sono in quella versione.*: tesi\.tex\. Fra questi c'è il file principale, tesi\.tex/);
+      assert.ok(H.esiste('P/main.tex') && H.esiste('P/tesi.tex'), 'il ripristino non cancella niente');
+    },
+  },
+  {
+    nome: 'narrow-tabs-and-toolbar',
+    prepara(H) {
+      const files = { 'main.tex': doc('PRINCIPALE') };
+      for (const n of ['introduzione', 'risultati-principali', 'discussione', 'conclusioni']) files[`${n}.tex`] = `${n}\n`;
+      unProgetto(H, files, { mainFile: 'main.tex', lastFile: 'main.tex', openTabs: Object.keys(files) });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      const classi = () => H.js(`['more-left', 'more-right'].filter(c => document.getElementById('file-tabs').classList.contains(c)).join()`);
+      // Righe verticali della barra: una fra due gruppi vicini, nessuna a inizio o a fine riga.
+      const barra = () => H.js(`(() => {
+        const g = [...document.querySelectorAll('.fb-group')].map(e => e.getBoundingClientRect());
+        const taglio = document.querySelector('.fb-groups').getBoundingClientRect().left + 9;
+        return { righe: new Set(g.map(r => Math.round(r.top + r.height / 2))).size,
+          sbagliati: g.filter((r, i) => (r.left + 6 > taglio) !== (i > 0 && Math.abs(r.top - g[i - 1].top) < 4)).length,
+          vecchi: document.querySelectorAll('.fb-sep').length };
+      })()`);
+      H.win().setContentSize(900, 560);
+      await H.attendi(`innerWidth < 1000`, 'finestra piccola');
+      await H.sleep(300);
+      uguale(await classi(), 'more-right', 'altre schede a destra');
+      const piccola = await barra();
+      assert.ok(piccola.righe > 1, 'nella finestra piccola la barra va a capo');
+      assert.deepStrictEqual([piccola.sbagliati, piccola.vecchi], [0, 0], 'separatori');
+      await H.scheda('conclusioni.tex');
+      await H.sleep(300);
+      uguale(await classi(), 'more-left', "sull'ultima scheda ce ne sono altre solo a sinistra");
+      H.win().setContentSize(1900, 700);
+      await H.attendi(`innerWidth > 1500`, 'finestra grande');
+      await H.sleep(300);
+      uguale(await classi(), '', 'le schede ci stanno tutte');
+      H.win().setContentSize(900, 560);
+      await H.attendi(`innerWidth < 1000`, 'finestra di nuovo piccola');
+      await H.sleep(300);
+      uguale(await classi(), 'more-left', "restringendo la finestra la scheda attiva, l'ultima, resta in vista");
+      H.win().setContentSize(1900, 700);
+      await H.attendi(`innerWidth > 1500`, 'finestra di nuovo grande');
+      await H.sleep(300);
+      assert.deepStrictEqual(await barra(), { righe: 1, sbagliati: 0, vecchi: 0 }, 'separatori su una riga');
+    },
+  },
+  {
     nome: 'label-names-missing-files',
     prepara(H) {
       unProgetto(H, { 'main.tex': doc('PRINCIPALE'), 'cap.tex': 'capitolo\n' });
     },
     async esegui(H) {
       await H.pronto('P', 'PRINCIPALE');
-      const salva = async (nome) => {
-        H.menu('history-label');
-        await H.attendi(`!document.getElementById('modal-input').hidden && document.getElementById('modal-input').offsetParent`, 'richiesta del nome');
-        await H.js(`(() => { document.getElementById('modal-input').value = ${JSON.stringify(nome)};
-          [...document.querySelectorAll('.modal button')].find(b => b.textContent === 'Salva versione').click(); })()`);
-        const avviso = `[...document.querySelectorAll('.toast')].map(t => t.textContent).find(t => t.includes(${JSON.stringify(nome)}))`;
-        await H.attendi(`!!${avviso}`, 'esito della versione');
-        return H.js(avviso);
-      };
       const { readFile } = fs.promises;
       fs.promises.readFile = async (f, ...a) => { if (/cap\.tex$/.test(f)) throw Object.assign(new Error('bloccato'), { code: 'EBUSY' }); return readFile(f, ...a); };
-      const parziale = await salva('Consegna');
+      const parziale = await salvaVersione(H, 'Consegna');
       fs.promises.readFile = readFile;
       assert.match(parziale, /salvata, ma senza alcuni file\. Non si possono leggere: cap\.tex/);
-      const intera = await salva('Finale');
+      const intera = await salvaVersione(H, 'Finale');
       assert.ok(!/senza/.test(intera), intera);
     },
   },

@@ -44,6 +44,8 @@ const errore = ({ nome, files, atteso, messaggio, gravita = 'error', ...altro })
     const voci = await H.js(`[...document.querySelectorAll('#log-problems .diag')].map(d => d.textContent)`);
     const prima = await H.js(`document.querySelector('#log-problems .diag.${gravita} .msg')?.textContent`);
     assert.match(prima || '', messaggio, `messaggio della prima voce; nel log: ${JSON.stringify(voci)}`);
+    // Con un errore preciso, che il motore si sia fermato non serve dirlo.
+    if (gravita === 'error') assert.ok(!voci.some((v) => /something bad happened|unrecoverable error/i.test(v)), `righe inutili nel log: ${JSON.stringify(voci)}`);
     await H.js(`document.querySelector('#log-problems .diag.${gravita}').click()`);
     const attesi = [atteso].flat();
     await H.aspetta(async () => attesi.includes(await dove(H)), 2000);

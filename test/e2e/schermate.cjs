@@ -284,6 +284,27 @@ module.exports = [
     await f.scatta('output-grezzo');
   }),
 
+  // ---- file che non si apre, avviso dopo «Ripristina tutto»
+  gruppo('avvisi', prepara(), async (H, f) => {
+    await aperta(H);
+    await f.finestra('portatile');
+    const { readFile } = fs.promises;
+    fs.promises.readFile = async (p, ...a) => { if (/note\.txt$/.test(p)) throw new Error('EBUSY: resource busy or locked'); return readFile(p, ...a); };
+    await clic(H, '.tree-item[data-path="note.txt"]');
+    await H.attendi(`!!document.querySelector('#image-preview button')`, 'riquadro del file che non si apre');
+    await f.neiDueTemi('file-non-aperto', async () => {});
+    fs.promises.readFile = readFile;
+    await H.js(`api.history.snapshot('Consegna').then(() => api.fs.createFile('capitoli/' + 'appendice-con-un-nome-molto-lungo'.repeat(2) + '.tex', 'x'))`);
+    H.menu('history');
+    await H.attendi(`!!document.querySelector('.hp-item .hp-chip')`, 'cronologia');
+    await H.js(`window.confirm = () => true; document.querySelector('.hp-item .hp-chip').closest('.hp-item').click()`);
+    await H.sleep(300);
+    await H.js(`[...document.querySelectorAll('.hp-top button')].find(b => b.textContent === 'Ripristina tutto').click()`);
+    await H.attendi(`/Ripristinati/.test(document.getElementById('toasts').textContent)`, 'avviso del ripristino');
+    H.menu('history');
+    await f.neiDueTemi('ripristina-tutto', async () => {});
+  }),
+
   // ---- struttura, ricerca, cronologia
   gruppo('pannelli', prepara(), async (H, f) => {
     await aperta(H);

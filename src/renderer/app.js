@@ -707,6 +707,7 @@ async function closeFileTab(path) {
 }
 
 function showNoFile() {
+  formatBar?.setEnabled(false);
   editor.closeView();
   $('image-preview').hidden = true;
   $('editor').hidden = false;
@@ -752,12 +753,11 @@ async function openFile(path) {
   if (TEXT_RE.test(path)) {
     $('image-preview').hidden = true;
     $('editor').hidden = false;
+    formatBar?.setEnabled(true);
     if (!editor.hasDoc(path)) {
       try {
-        if (rewriting) {
-          editor.closeView(); // intanto si scriverebbe nel file di prima, sotto il nome di questo
-          while (rewriting) await rewriting; // il file potrebbe essere riscritto proprio adesso
-        }
+        if (editor.currentPath) editor.closeView(); // intanto si scriverebbe nel file di prima, sotto il nome di questo
+        while (rewriting) await rewriting; // il file potrebbe essere riscritto proprio adesso
         if (stale()) return;
         const { text, encoding } = await api.fs.open(path, project.dir);
         if (stale()) return;
@@ -766,7 +766,7 @@ async function openFile(path) {
         if (encoding !== 'utf8') warnEncoding(path, encoding);
       } catch (e) {
         if (stale()) return;
-        toast('Impossibile aprire il file: ' + errMsg(e), 'error');
+        showUnreadable(path, e);
         return;
       }
     } else {
@@ -780,24 +780,55 @@ async function openFile(path) {
   editor.closeView(); // prima di aspettare: si scriverebbe nel file di prima, sotto il nome di questo
   await saveAll();
   if (stale()) return;
-  $('editor').hidden = true;
-  const box = $('image-preview');
-  box.hidden = false;
-  box.replaceChildren();
   if (IMAGE_RE.test(path)) {
-    const bytes = await api.fs.readBinary(path);
+    const box = showInsteadOfEditor();
+    let bytes;
+    try {
+      bytes = await api.fs.readBinary(path);
+    } catch (e) {
+      if (!stale()) showUnreadable(path, e);
+      return;
+    }
     if (stale()) return;
     const type = path.toLowerCase().endsWith('.svg') ? 'image/svg+xml' : 'image/' + path.split('.').pop().toLowerCase().replace('jpg', 'jpeg');
     const img = document.createElement('img');
     img.src = URL.createObjectURL(new Blob([bytes], { type }));
     box.appendChild(img);
   } else {
-    const info = document.createElement('div');
-    info.className = 'info';
-    info.innerHTML = '<p><strong></strong></p><p>Questo file non si può modificare come testo.<br>Usalo nel documento, ad esempio con <code>\\includegraphics</code>.</p>';
-    info.querySelector('strong').textContent = path;
-    box.appendChild(info);
+    showFileInfo(path, 'Questo file non si può modificare come testo.<br>Usalo nel documento, ad esempio con <code>\\includegraphics</code>.');
   }
+}
+
+/** Riquadro vuoto al posto dell'editor. */
+function showInsteadOfEditor() {
+  $('editor').hidden = true;
+  formatBar?.setEnabled(false);
+  const box = $('image-preview');
+  box.hidden = false;
+  box.replaceChildren();
+  return box;
+}
+
+function showFileInfo(path, html) {
+  const info = document.createElement('div');
+  info.className = 'info';
+  info.innerHTML = `<p><strong></strong></p><p>${html}</p>`;
+  info.querySelector('strong').textContent = path;
+  showInsteadOfEditor().appendChild(info);
+  return info;
+}
+
+/** Un editor vuoto sembrerebbe un file vuoto: meglio dire che non si è aperto. */
+function showUnreadable(path, e) {
+  const info = showFileInfo(path, 'Questo file non si riesce ad aprire. Non è stato modificato.<br><span></span>');
+  const msg = errMsg(e);
+  info.querySelector('span').textContent = /\b(EBUSY|EPERM|EACCES)\b/.test(msg) ? 'Lo sta usando un altro programma, oppure non hai il permesso di leggerlo.'
+    : /\bENOENT\b/.test(msg) ? 'Non è più nella cartella del progetto.' : msg;
+  const retry = document.createElement('button');
+  retry.className = 'tb-btn';
+  retry.textContent = 'Riprova';
+  retry.onclick = () => openFile(tabs.active || path); // intanto può aver cambiato nome
+  info.appendChild(retry);
 }
 
 /** Il file resta nella sua codifica, ma Tectonic legge solo UTF-8: meglio saperlo prima di cercare l'errore. */
@@ -1515,6 +1546,11 @@ function showWordCount() {
   });
 }
 
+/** I primi nomi di un elenco, che può essere lungo. */
+function someNames(list) {
+  return list.slice(0, 5).join(', ') + (list.length > 5 ? ` e altri ${list.length - 5}` : '');
+}
+
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -1564,8 +1600,8 @@ async function openHistory() {
     list: () => api.history.list(),
     readFile: (id, rel) => api.history.read(id, rel),
     readCurrent: async (rel) => (editor.hasDoc(rel) ? editor.getText(rel) : api.fs.read(rel).catch(() => '')),
-    onRestoreFile: (id, rel) => restore(() => api.history.restoreFile(id, rel).then(() => [rel]), () => `${rel} ripristinato`),
-    onRestoreAll: (id) => restore(() => api.history.restoreAll(id), (files) => `Ripristinati ${files.length} file`),
+    onRestoreFile: (id, rel) => restore(() => api.history.restoreFile(id, rel).then(() => [rel]), () => [`${rel} ripristinato`, 'ok']),
+    onRestoreAll: (id) => restore(() => api.history.restoreAll(id), restoredAll),
     onLabel: (id, label) => api.history.label(id, label),
     onClose: closeHistory,
   });
@@ -1577,12 +1613,27 @@ async function openHistory() {
   }
 }
 
+/** Avviso dopo «Ripristina tutto»: i file nati o rinominati dopo quella versione restano, ed è bene saperlo. */
+function restoredAll(files) {
+  const text = `Ripristinati ${files.length} file.`;
+  const present = allFiles();
+  // Un nome che non compare nell'albero è finito in un file che differisce solo per le maiuscole (Windows e macOS).
+  const written = new Set(files.filter((p) => !present.includes(p)).map((p) => p.toLowerCase()));
+  const left = present.filter((p) => !files.includes(p) && !written.has(p.toLowerCase()));
+  if (!left.length) return [text, 'ok'];
+  const main = state.project.mainFile;
+  return [`${text} Non sono in quella versione e sono rimasti com'erano: ${someNames(left)}.`
+    + (left.includes(main) ? ` Fra questi c'è il file principale, ${main}: per cambiarlo, clic destro su un altro file .tex → «Imposta come file principale».` : ''),
+  'info', 12000];
+}
+
+/** run: fa il ripristino e dà i file cambiati; message: da quei file, l'avviso (gli argomenti di toast). */
 async function restore(run, message) {
   try {
     const files = await rewriteFiles(run);
     await refreshTree();
     await syncFromDisk(files);
-    toast(message(files), 'ok');
+    toast(...message(files));
     compile();
   } catch (e) {
     toast(errMsg(e), 'error', 9000);
@@ -1605,13 +1656,17 @@ async function labelVersion() {
     buttons: [{ label: 'Annulla', value: null }, { label: 'Salva versione', value: true, primary: true }],
   });
   if (!label) return;
+  const errors = saveErrors;
   await saveAll();
+  if (saveErrors !== errors && state.dirty.size) { // sul disco c'è ancora il testo di prima
+    toast(`Versione "${label}" non salvata: ci sono modifiche che non si riescono a salvare (${someNames([...state.dirty])}).`, 'error', 9000);
+    return;
+  }
   try {
     const { skipped } = await api.history.snapshot(label);
-    const names = (list) => list.slice(0, 5).join(', ') + (list.length > 5 ? ` e altri ${list.length - 5}` : '');
     const missing = [
-      skipped.unreadable.length && `Non si possono leggere: ${names(skipped.unreadable)}`,
-      skipped.tooBig.length && `Oltre 5 MB: ${names(skipped.tooBig)}`,
+      skipped.unreadable.length && `Non si possono leggere: ${someNames(skipped.unreadable)}`,
+      skipped.tooBig.length && `Oltre 5 MB: ${someNames(skipped.tooBig)}`,
     ].filter(Boolean);
     if (missing.length) toast(`Versione "${label}" salvata, ma senza alcuni file. ${missing.join('. ')}.`, 'error', 12000);
     else toast(`Versione "${label}" salvata`, 'ok');

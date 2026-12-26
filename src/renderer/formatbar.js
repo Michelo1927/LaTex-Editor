@@ -127,8 +127,9 @@ export function filterItems(items, query) {
 
 const CSS = `
 .fb-bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:2px 2px;box-sizing:border-box;min-height:34px;padding:3px 6px;background:var(--panel-2);border-bottom:1px solid var(--border);color:var(--text);font-size:13px;flex:none;user-select:none}
-.fb-group{display:flex;align-items:center;gap:1px}
-.fb-sep{width:1px;height:18px;margin:0 5px;background:var(--border);flex:none}
+.fb-groups{display:flex;flex-wrap:wrap;align-items:center;gap:2px 0;flex:1;min-width:0;margin-left:-13px;clip-path:inset(-4px -4px -4px 9px)}
+/* Ogni gruppo porta con sé la sua riga verticale: a inizio riga finisce nella parte tagliata da .fb-groups. */
+.fb-group{display:flex;align-items:center;gap:1px;padding-left:13px;background:linear-gradient(var(--border),var(--border)) 6px center/1px 18px no-repeat}
 .fb-btn{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:28px;min-width:28px;padding:0 6px;box-sizing:border-box;border:0;border-radius:var(--radius);background:transparent;color:var(--text);font:inherit;font-size:13px;line-height:1;cursor:pointer}
 .fb-btn:hover{background:var(--hover)}
 .fb-btn:active,.fb-btn.fb-open{background:var(--selected)}
@@ -195,6 +196,9 @@ export function createFormatBar(container, { getView, getImages, getIndex, onZot
   root.className = 'fb-bar';
   root.setAttribute('role', 'toolbar');
   root.setAttribute('aria-label', 'Formattazione');
+  const groups = document.createElement('div');
+  groups.className = 'fb-groups';
+  root.appendChild(groups);
   container.appendChild(root);
 
   const buttons = [];
@@ -560,7 +564,6 @@ export function createFormatBar(container, { getView, getImages, getIndex, onZot
   /* ---------- buttons ---------- */
 
   function addGroup(defs) {
-    if (root.children.length) root.appendChild(mk('div', 'fb-sep'));
     const g = mk('div', 'fb-group');
     g.setAttribute('role', 'group');
     for (const d of defs) {
@@ -585,7 +588,7 @@ export function createFormatBar(container, { getView, getImages, getIndex, onZot
       buttons.push(b);
       g.appendChild(b);
     }
-    root.appendChild(g);
+    groups.appendChild(g);
   }
 
   const idx = () => (getIndex && getIndex()) || { labels: [], citeKeys: [] };

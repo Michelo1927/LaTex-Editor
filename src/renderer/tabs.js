@@ -72,6 +72,8 @@ export class FileTabs {
         e.preventDefault();
       }
     }, { passive: false });
+    this.el.addEventListener('scroll', () => this._edges());
+    new ResizeObserver(() => this._showActive()).observe(this.el);
     this.render();
   }
 
@@ -215,7 +217,18 @@ export class FileTabs {
     }
     if (this.emptyEl) this.emptyEl.hidden = this.list.length > 0;
     this.el.hidden = !this.list.length;
-    const act = this.el.querySelector('.file-tab.active');
-    if (act) act.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    this._showActive();
+  }
+
+  _showActive() {
+    this.el.querySelector('.file-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    this._edges();
+  }
+
+  /** Sfuma il bordo da cui si può ancora scorrere: altrimenti le schede nascoste non si notano. */
+  _edges() {
+    const { scrollLeft, clientWidth, scrollWidth } = this.el;
+    this.el.classList.toggle('more-left', scrollLeft > 1);
+    this.el.classList.toggle('more-right', scrollLeft + clientWidth < scrollWidth - 1);
   }
 }

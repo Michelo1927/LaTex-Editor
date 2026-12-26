@@ -352,11 +352,14 @@ function buildMenu() {
 // avvisi innocui su "nullfont" (tipici di beamer) diventano info, così in cima restano
 // gli errori con file e riga. Rimuove anche i duplicati esatti.
 const GENERIC_RE = /something bad happened inside|unrecoverable error|halted on potentially-recoverable|you may need to load the `fontspec`|choose a different font that covers/i;
+// Annunciano soltanto che il motore si è fermato: con un errore preciso in elenco non servono (restano nell'output grezzo).
+const ENGINE_RE = /something bad happened inside|unrecoverable error|halted on potentially-recoverable/i;
 function tidyDiagnostics(list) {
   const hasSpecificError = list.some((d) => d.severity === 'error' && d.file && d.line);
   const seen = new Set();
   const out = [];
   for (const d of list) {
+    if (hasSpecificError && ENGINE_RE.test(d.message)) continue;
     let severity = d.severity;
     if (GENERIC_RE.test(d.message) && (hasSpecificError || severity !== 'error')) severity = 'info';
     if (/nullfont/i.test(d.message) && severity === 'warning') severity = 'info';

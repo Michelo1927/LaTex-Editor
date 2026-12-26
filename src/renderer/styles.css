@@ -183,6 +183,11 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid var(--border); bo
 #editor-pane > .pane-header > .current-file { padding-left: 12px; }
 .file-tabs { display: flex; align-self: stretch; min-width: 0; flex: 0 1 auto; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .file-tabs::-webkit-scrollbar { display: none; }
+/* Altre schede oltre il bordo (classi messe da tabs.js); la scheda attiva si ferma prima della sfumatura. */
+.file-tabs { --left: 0px; --right: 0px; scroll-padding-inline: 32px; }
+.file-tabs.more-left { --left: 32px; }
+.file-tabs.more-right { --right: 32px; }
+.file-tabs:is(.more-left, .more-right) { mask-image: linear-gradient(to right, transparent, #000 var(--left), #000 calc(100% - var(--right)), transparent); }
 .file-tab {
   display: flex; align-items: center; gap: 6px; flex-shrink: 0; max-width: 220px;
   padding: 0 4px 0 12px; border-right: 1px solid var(--border); cursor: pointer;
@@ -252,7 +257,7 @@ kbd { display: inline-block; padding: 0 5px; border: 1px solid var(--border); bo
   background: var(--panel-2); padding: 24px;
 }
 #image-preview img { max-width: 100%; max-height: 100%; box-shadow: var(--shadow); background: #fff; }
-#image-preview .info { color: var(--text-dim); text-align: center; }
+#image-preview .info { color: var(--text-dim); text-align: center; padding: 0 16px; overflow-wrap: anywhere; }
 
 /* ------------------------------------------------------------ log */
 #log-panel { height: 220px; display: flex; flex-direction: column; flex-shrink: 0; background: var(--panel); }
@@ -364,8 +369,8 @@ pre.log-body { padding: 8px 12px; font: 12px/1.45 var(--font-mono); white-space:
 .template strong { font-size: 14px; }
 .template span { color: var(--text-dim); font-size: 12px; }
 .welcome-actions { margin-top: 14px; }
-:is(.welcome-actions, .settings-form) .tb-btn { border-color: var(--border); background: var(--panel-2); }
-:is(.welcome-actions, .settings-form) .tb-btn:hover { border-color: var(--accent); }
+:is(.welcome-actions, .settings-form, #image-preview) .tb-btn { border-color: var(--border); background: var(--panel-2); }
+:is(.welcome-actions, .settings-form, #image-preview) .tb-btn:hover { border-color: var(--accent); }
 /* Finestra bassa: modelli compatti, così i progetti recenti si vedono senza scorrere. */
 @media (max-height: 680px) {
   .template-list { grid-template-columns: repeat(auto-fill, minmax(135px, 1fr)); }
@@ -415,7 +420,7 @@ pre.log-body { padding: 8px 12px; font: 12px/1.45 var(--font-mono); white-space:
 /* ------------------------------------------------------------ toasts, drop */
 #toasts { position: fixed; right: 16px; bottom: 36px; z-index: 120; display: flex; flex-direction: column; gap: 8px; }
 .toast {
-  max-width: 380px; padding: 10px 14px; border-radius: 8px;
+  max-width: 380px; padding: 10px 14px; border-radius: 8px; overflow-wrap: anywhere;
   background: var(--panel); border-left: 4px solid var(--info); box-shadow: var(--shadow);
   animation: toast-in 0.2s ease-out;
 }
