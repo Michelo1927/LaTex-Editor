@@ -193,3 +193,25 @@ test('onPartial: se si annulla la seconda passata non parte, ma la prossima volt
   assert.strictEqual(passes, 1);
   assert.strictEqual(prev, 'b');
 });
+
+// Motore finto che fallisce come Tectonic senza biber.
+const FAKE_NO_BIBER = `
+const fs = require('fs'), path = require('path');
+const a = process.argv.slice(2), out = a[a.indexOf('--outdir') + 1];
+fs.writeFileSync(path.join(out, 'main.log'), 'Package: biblatex 2022/02/02 v3.17 programmable bibliographies\\n');
+console.error('error: No such file or directory (os error 2)');
+process.exit(1);
+`;
+
+test('compile: needsBiber senza ritentare online', async () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'main.js'), FAKE_NO_BIBER);
+  try {
+    const r = await compile({ tectonicPath: process.execPath, projectDir: dir, mainFile: 'main.js', outDir: 'out' });
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(r.runs, 1);
+    assert.deepStrictEqual(r.needsBiber, { reason: 'missing', version: '2.17' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

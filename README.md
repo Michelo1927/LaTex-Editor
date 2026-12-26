@@ -43,6 +43,8 @@ Altri comandi:
   `.jpg`) nella cartella delle immagini del progetto (`immagini/`, o una già esistente come
   `images/` o `figures/`) e inserisce la figura; dentro una `figure` già aperta inserisce
   solo `\includegraphics`.
+- **Incolla tabelle**: Ctrl+V di celle copiate da Excel, da un altro foglio di calcolo o da una pagina web
+  propone di trasformarle in una tabella LaTeX (o di incollare solo il testo); dentro una tabella inserisce le righe.
 - **Template**: documento vuoto, articolo, relazione, presentazione beamer, lettera.
 - **Compilazione**: Ctrl+S o Ctrl+Invio; con *Compila mentre scrivi* (menu ▾ accanto a
   *Compila*) compila da sola dopo una breve pausa nella scrittura. Dallo stesso menu,
@@ -52,11 +54,15 @@ Altri comandi:
   compilazioni dopo c'è solo una dissolvenza (niente animazioni se il sistema chiede di ridurle).
 - **Errori**: pannello *Log* (tasto in basso a sinistra) con errori e avvisi cliccabili, sottolineature nell'editor e
   output grezzo di Tectonic. Se manca una graffa di chiusura, l'errore porta alla riga in cui si apre.
+  Sotto i messaggi più comuni c'è una spiegazione in italiano con cosa fare (per esempio il pacchetto da aggiungere).
+- **Controllo prima della consegna** (menu *Progetto*, o scheda *Consegna* accanto al log): etichette doppie, riferimenti
+  e citazioni che non esistono, immagini e file mancanti, `TODO` rimasti, righe che escono dal margine, voci mai
+  citate. Ogni riga porta al punto giusto; non modifica niente.
 - **SyncTeX**: doppio clic su una parola del PDF per andare alla riga (e alla parola) nel
   sorgente; doppio clic nell'editor, Ctrl+Alt+J o il pulsante ⇥ per evidenziare il punto
   nel PDF.
 - **Autocompletamento**: comandi, ambienti (`\begin{` crea anche `\end{…}`), `\ref`
-  dalle `\label` del progetto, `\cite` dalle chiavi dei `.bib`, `\input` e
+  dalle `\label` del progetto, `\cite` dalle voci dei `.bib` (con autore, anno e titolo, cercabili), `\input` e
   `\includegraphics` dai file del progetto. Ctrl+Spazio apre i suggerimenti.
 - **Anteprima delle formule**: passando col mouse su `$…$`, `\[…\]`, `equation`, `align` e
   simili compare la formula impaginata (KaTeX), anche con le macro del progetto
@@ -80,6 +86,13 @@ Altri comandi:
 - **Cronologia delle versioni** (🕘, Ctrl+H): versioni automatiche mentre lavori e dopo ogni
   compilazione riuscita, versioni con etichetta, confronto riga per riga, ripristino di un
   file o di tutto il progetto (i file aggiunti dopo restano, e un avviso li elenca).
+- **Citazioni da DOI**: incollando un DOI nel riquadro *Citazione* della barra (o con *Strumenti → Aggiungi una citazione
+  da DOI*) la voce si scarica da doi.org, si aggiunge al `.bib` e viene citata.
+- **Collegamenti**: Ctrl+clic (o F12) su un `\ref`, un `\cite` o un `\input` porta all'etichetta, alla voce o al file. F2
+  nell'editor rinomina un'etichetta o una chiave in tutto il progetto; rinominando o spostando un file si possono
+  aggiornare i punti che lo usano. Prima si vede l'elenco delle modifiche e si salva una versione nella cronologia.
+- **Bibliografie con biblatex**: se il documento ha bisogno di biber, l'app usa quello installato sul computer. Se manca, il log
+  dice quale versione serve e come farne a meno.
 - **Zotero** (con il plugin Better BibTeX): *Strumenti → Zotero* o pulsante *Zotero* nella
   barra, per scegliere le citazioni e aggiungere le voci al `.bib`.
 - **Progetti**: esporta/importa ZIP; dalla schermata iniziale (⋯) rinomina, duplica, rimuovi

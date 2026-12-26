@@ -1,0 +1,389 @@
+'use strict';
+// Scenari end-to-end di citazioni, DOI, controllo prima della consegna, spiegazioni degli errori,
+// biber, rinomina con i collegamenti e tabelle incollate. Stesse regole di scenarios.cjs.
+const assert = require('node:assert/strict');
+const path = require('path');
+const { doc } = require('./util.cjs');
+
+const uguale = (trovato, atteso, cosa) =>
+  assert.equal(trovato, atteso, `${cosa}: atteso ${JSON.stringify(atteso)}, trovato ${JSON.stringify(trovato)}`);
+
+function unProgetto(H, files, progetto) {
+  const P = H.progetto('P', files);
+  H.impostazioni({ lastProject: P, recent: [P], ...(progetto ? { projects: { [P]: progetto } } : {}) });
+}
+
+async function suDisco(H, rel, atteso, cosa = rel) {
+  await H.aspetta(() => H.leggi(rel) === atteso, 4000);
+  uguale(H.leggi(rel), atteso, cosa);
+}
+
+/** Aspetta la finestra di dialogo con quel titolo. */
+const finestra = (H, titolo) => H.attendi(`!document.getElementById('modal-backdrop').hidden
+  && document.getElementById('modal-title').textContent.includes(${JSON.stringify(titolo)})`, `finestra «${titolo}»`);
+const chiusa = (H) => H.attendi(`document.getElementById('modal-backdrop').hidden`, 'finestra chiusa');
+const premi = (H, tasto) => H.js(`[...document.querySelectorAll('.modal-buttons button')].find(b => b.textContent === ${JSON.stringify(tasto)}).click()`);
+const corpo = (H) => H.js(`document.getElementById('modal-body').textContent`);
+const riempi = (H, testo) => H.js(`document.getElementById('modal-input').value = ${JSON.stringify(testo)}`);
+const avviso = (H, testo) => H.attendi(`[...document.querySelectorAll('.toast')].some(t => t.textContent.includes(${JSON.stringify(testo)}))`, `avviso «${testo}»`);
+
+/** Rinomina dall'albero dei file, come F2. */
+async function rinomina(H, file, nome) {
+  await H.fuoco();
+  await H.js(`(() => {
+    const r = document.querySelector('.tree-item[data-path=${JSON.stringify(file)}]');
+    r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 50, clientY: 100 }));
+    [...document.querySelectorAll('#context-menu button')].find(b => b.textContent === 'Rinomina').click();
+  })()`);
+  await H.attendi(`!!document.querySelector('#filetree input')`, 'campo di rinomina');
+  await H.js(`document.querySelector('#filetree input').value = ${JSON.stringify(nome)}`);
+  H.tasto('Return');
+}
+
+/** Mette il cursore subito dopo la prima occorrenza di testo. */
+async function cursoreDopo(H, testo) {
+  await H.fuoco();
+  const p = await puntoDi(H, testo);
+  const wc = H.win().webContents;
+  wc.sendInputEvent({ type: 'mouseDown', x: p.x, y: p.y, button: 'left', clickCount: 1 });
+  wc.sendInputEvent({ type: 'mouseUp', x: p.x, y: p.y, button: 'left', clickCount: 1 });
+  await H.sleep(150);
+}
+
+/** Coordinate dell'ultimo carattere di testo nell'editor. */
+const puntoDi = (H, testo) => H.js(`(() => {
+  const w = document.createTreeWalker(document.querySelector('.cm-content'), NodeFilter.SHOW_TEXT);
+  let tutto = ''; const nodi = [];
+  while (w.nextNode()) { nodi.push([tutto.length, w.currentNode]); tutto += w.currentNode.data; }
+  const i = tutto.indexOf(${JSON.stringify(testo)});
+  if (i < 0) throw new Error('testo non trovato nell\\'editor');
+  const fine = i + ${testo.length} - 1;
+  const [inizio, nodo] = nodi.filter(([k]) => k <= fine).pop();
+  const r = document.createRange(); r.setStart(nodo, fine - inizio); r.setEnd(nodo, fine - inizio + 1);
+  const b = r.getBoundingClientRect();
+  return { x: Math.round(b.left + b.width / 2 - 1), y: Math.round(b.top + b.height / 2) };
+})()`);
+
+const incolla = (H, dati) => H.js(`(() => {
+  const dt = new DataTransfer();
+  for (const [t, v] of Object.entries(${JSON.stringify(dati)})) dt.setData(t, v);
+  const el = document.querySelector('.cm-content'); el.focus();
+  el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+})()`);
+
+const CELLE = { 'text/plain': 'Nome\tCosto\nMele & pere\t1,50\nPane\t12\n',
+  'text/html': '<table><tr><td>Nome</td><td>Costo</td></tr><tr><td>Mele &amp; pere</td><td>1,50</td></tr><tr><td>Pane</td><td>12</td></tr></table>' };
+
+const CAPITOLI = {
+  'main.tex': doc('PRINCIPALE\n\\input{cap1}\n\\input{cap10}\n% \\input{cap1}\nVedi \\ref{sec:uno}.'),
+  'cap1.tex': '\\section{Uno}\r\n\\label{sec:uno}\r\nVedi \\cref{sec:uno,sec:dieci}.\r\n',
+  'cap10.tex': '\\section{Dieci}\n\\label{sec:dieci}\n',
+};
+
+module.exports = [
+  {
+    nome: 'rename-file-links',
+    prepara: (H) => unProgetto(H, CAPITOLI),
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      await rinomina(H, 'cap1.tex', 'intro.tex');
+      await finestra(H, 'Aggiornare anche i collegamenti?');
+      const testo = await corpo(H);
+      assert.match(testo, /2 punti/);
+      assert.match(testo, /cap1 → intro/);
+      uguale(H.leggi('P/main.tex'), CAPITOLI['main.tex'], 'niente deve cambiare prima della conferma');
+      await premi(H, 'Rinomina e aggiorna');
+      await suDisco(H, 'P/main.tex', CAPITOLI['main.tex'].replaceAll('{cap1}', '{intro}'));
+      uguale(H.leggi('P/intro.tex'), CAPITOLI['cap1.tex'], 'intro.tex');
+      uguale(H.leggi('P/cap10.tex'), CAPITOLI['cap10.tex'], 'cap10.tex');
+      await H.aspetta(async () => (await H.testo()).includes('\\input{intro}'), 3000);
+      uguale(await H.testo(), CAPITOLI['main.tex'].replaceAll('{cap1}', '{intro}'), "l'editor");
+      await H.scrivi('Z');
+      await suDisco(H, 'P/main.tex', 'Z' + CAPITOLI['main.tex'].replaceAll('{cap1}', '{intro}'), 'main.tex dopo aver scritto');
+    },
+  },
+  {
+    nome: 'rename-file-links-choices',
+    prepara: (H) => unProgetto(H, CAPITOLI),
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      await rinomina(H, 'cap1.tex', 'intro.tex');
+      await finestra(H, 'Aggiornare anche i collegamenti?');
+      await premi(H, 'Annulla');
+      await H.sleep(300);
+      assert.ok(H.leggi('P/cap1.tex') === CAPITOLI['cap1.tex'], 'con Annulla il file non cambia nome');
+      await H.attendi(`!!document.querySelector('.tree-item[data-path="cap1.tex"]') && !document.querySelector('#filetree input')`, 'albero com\'era');
+      await rinomina(H, 'cap1.tex', 'intro.tex');
+      await finestra(H, 'Aggiornare anche i collegamenti?');
+      await premi(H, 'Rinomina soltanto');
+      await H.aspetta(() => H.leggi('P/intro.tex') === CAPITOLI['cap1.tex'], 3000);
+      await H.sleep(500);
+      uguale(H.leggi('P/intro.tex'), CAPITOLI['cap1.tex'], 'intro.tex');
+      uguale(H.leggi('P/main.tex'), CAPITOLI['main.tex'], 'main.tex non deve cambiare');
+    },
+  },
+  {
+    // Il testo scritto mentre si riscrivono i file resta, e ogni file tiene la sua fine riga.
+    nome: 'rename-label',
+    prepara: (H) => unProgetto(H, CAPITOLI),
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      const { rename } = require('fs').promises;
+      require('fs').promises.rename = async (da, a) => { if (/cap1\.tex$/.test(a)) await H.sleep(600); return rename(da, a); };
+      await cursoreDopo(H, 'ref{sec:u');
+      H.tasto('F2');
+      await finestra(H, 'Rinomina etichetta');
+      await riempi(H, 'sec:dieci');
+      await premi(H, 'Continua');
+      await H.attendi(`/scegli un altro nome/.test(document.getElementById('modal-body').textContent)`, 'nome già usato, nella stessa finestra');
+      await riempi(H, 'sec:inizio');
+      await premi(H, 'Continua');
+      await finestra(H, 'Rinominare in 3 punti?');
+      await premi(H, 'Rinomina');
+      await H.sleep(150);
+      await H.scrivi('QUI');
+      await suDisco(H, 'P/cap1.tex', CAPITOLI['cap1.tex'].replaceAll('sec:uno', 'sec:inizio'));
+      await H.aspetta(() => /QUI/.test(H.leggi('P/main.tex')), 4000);
+      const main = H.leggi('P/main.tex');
+      assert.ok(main.includes('QUI'), 'il testo scritto durante la rinomina deve restare: ' + main);
+      uguale(main.replace('QUI', ''), CAPITOLI['main.tex'].replaceAll('sec:uno', 'sec:inizio'), 'main.tex senza il testo aggiunto');
+      const versioni = await H.js(`api.history.list().then(l => l.length)`);
+      assert.ok(versioni >= 1, 'prima di cambiare i file si salva una versione');
+    },
+  },
+  {
+    nome: 'go-to-definition',
+    prepara: (H) => unProgetto(H, { ...CAPITOLI, 'main.tex': CAPITOLI['main.tex'] + '% \\cite{rossi}\n', 'r.bib': '@book{verdi,\n title={x}}\n\n@book{rossi,\n title={y}}\n' }),
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      await H.fuoco();
+      const p = await puntoDi(H, 'ref{sec:u');
+      const wc = H.win().webContents;
+      for (const type of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type, x: p.x, y: p.y, button: 'left', clickCount: 1, modifiers: ['control'] });
+      await H.attendi(`document.querySelector('.file-tab.active').dataset.path === 'cap1.tex'`, 'cap1.tex aperto con Ctrl+clic');
+      await H.aspetta(async () => (await H.riga()) === 2, 3000);
+      uguale(await H.riga(), 2, "riga dell'etichetta");
+      uguale(await H.js(`(() => { const s = window.__symbolAt; return typeof s; })()`), 'function', 'menu del tasto destro');
+      await H.scheda('main.tex');
+      await H.attendi(`document.querySelector('.cm-content').textContent.includes('PRINCIPALE')`, 'scheda main.tex');
+      await cursoreDopo(H, 'input{cap10');
+      H.tasto('F12');
+      await H.attendi(`document.querySelector('.file-tab.active').dataset.path === 'cap10.tex'`, 'cap10.tex aperto con F12');
+      assert.deepEqual(H.leggi('P/main.tex'), CAPITOLI['main.tex'] + '% \\cite{rossi}\n', 'seguire un collegamento non cambia il testo');
+    },
+  },
+  {
+    nome: 'paste-table',
+    prepara: (H) => unProgetto(H, { 'main.tex': doc('PRINCIPALE') }),
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      await incolla(H, CELLE);
+      await finestra(H, 'Incolla come tabella?');
+      assert.match(await corpo(H), /3 righe × 2 colonne/);
+      await premi(H, 'Annulla');
+      await H.sleep(900);
+      uguale(H.leggi('P/main.tex'), doc('PRINCIPALE'), 'Annulla non incolla niente');
+      await incolla(H, CELLE);
+      await finestra(H, 'Incolla come tabella?');
+      await premi(H, 'Solo il testo');
+      await suDisco(H, 'P/main.tex', CELLE['text/plain'] + doc('PRINCIPALE'), 'solo il testo');
+      await incolla(H, CELLE);
+      await finestra(H, 'Incolla come tabella?');
+      await riempi(H, 'La spesa (100%)');
+      await premi(H, 'Tabella');
+      await H.aspetta(() => /tabular/.test(H.leggi('P/main.tex')), 3000);
+      const t = H.leggi('P/main.tex');
+      assert.match(t, /\\begin\{tabular\}\{lr\}/);
+      assert.match(t, /Mele \\& pere & 1,50 \\\\/);
+      assert.match(t, /\\caption\{La spesa \(100\\%\)\}/);
+      assert.match(t, /\\label\{tab:la-spesa-100\}/);
+      assert.ok(t.endsWith(doc('PRINCIPALE')) && t.startsWith(CELLE['text/plain']), 'il testo intorno deve restare');
+      // Codice con tabulazioni: si incolla come sempre, senza domande.
+      await incolla(H, { 'text/plain': 'if (a) {\n\treturn b;\n}\n' });
+      await H.sleep(900);
+      assert.ok(await H.js(`document.getElementById('modal-backdrop').hidden`), 'nessuna domanda per del codice');
+      assert.ok(H.leggi('P/main.tex').includes('if (a) {\n\treturn b;\n}\n'), 'il codice incollato');
+    },
+  },
+  {
+    nome: 'doi-cite',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('PRINCIPALE'), 'r.bib': '@article{watson1953,\n  title = {Altro},\n  doi = {10.1000/altro}\n}\n' });
+      const doi = require(path.join(H.appDir, 'src', 'main', 'doi.js'));
+      const vero = doi.fetchDoi;
+      H.richieste = 0;
+      doi.fetchDoi = (d, o) => vero(d, { ...o, fetchImpl: async () => { // niente rete
+        H.richieste++;
+        return d.includes('manca') ? new Response('no', { status: 404 })
+          : new Response(' @article{WATSON_1953, title={Molecular Structure}, DOI={10.1038/171737a0}, author={WATSON, J. D. and CRICK, F. H. C.}, year={1953}, month=Apr }',
+            { status: 200, headers: { 'content-type': 'application/x-bibtex' } });
+      } });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      const cita = async (doi) => {
+        H.menu('doi-cite');
+        await finestra(H, 'Cita da DOI');
+        await riempi(H, doi);
+        await premi(H, 'Aggiungi');
+      };
+      await cita('https://doi.org/10.1038/171737a0');
+      await H.aspetta(() => /\\cite/.test(H.leggi('P/main.tex')), 4000);
+      uguale(H.leggi('P/main.tex'), '\\cite{watson1953a}' + doc('PRINCIPALE'), 'main.tex');
+      const bib = H.leggi('P/r.bib');
+      assert.ok(bib.startsWith('@article{watson1953,\n  title = {Altro},'), 'le voci di prima restano');
+      assert.match(bib, /@article\{watson1953a,/);
+      await cita('10.1038/171737A0'); // già nel progetto: si cita senza scaricarla di nuovo
+      await H.aspetta(() => H.leggi('P/main.tex').startsWith('\\cite{watson1953a}\\cite{watson1953a}'), 4000);
+      uguale(H.leggi('P/main.tex'), '\\cite{watson1953a}\\cite{watson1953a}' + doc('PRINCIPALE'), 'seconda citazione');
+      uguale(H.leggi('P/r.bib'), bib, 'il .bib non cambia');
+      uguale(H.richieste, 1, 'richieste a doi.org');
+      await cita('10.1000/manca');
+      await H.attendi(`!!document.querySelector('.toast.error')`, 'errore per un DOI che non esiste');
+      uguale(H.leggi('P/r.bib'), bib, 'il .bib dopo un DOI che non esiste');
+    },
+  },
+  {
+    // Mentre doi.org risponde si continua a scrivere e a selezionare: la citazione va dove la si era chiesta.
+    nome: 'doi-slow',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('PRINCIPALE'), 'grande.bib': '@article{watson1953,\n  title = {Altro}\n}\n% ' + 'x'.repeat(2.1 * 1024 * 1024) + '\n' });
+      const doi = require(path.join(H.appDir, 'src', 'main', 'doi.js'));
+      const vero = doi.fetchDoi;
+      doi.fetchDoi = (d, o) => vero(d, { ...o, fetchImpl: async () => {
+        await H.sleep(700);
+        return new Response('@article{x, title={Molecular Structure}, DOI={10.1038/171737a0}, author={WATSON, J. D.}, year={1953} }', { status: 200 });
+      } });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      await H.fuoco();
+      await cursoreDopo(H, 'PRIN');
+      H.menu('doi-cite');
+      await finestra(H, 'Cita da DOI');
+      await riempi(H, 'non è un doi');
+      await premi(H, 'Aggiungi');
+      await H.attendi(`/non sembra un DOI/.test(document.getElementById('modal-body').textContent)`, 'DOI sbagliato, nella stessa finestra');
+      uguale(await H.js(`document.getElementById('modal-input').value`), 'non è un doi', 'il testo scritto resta');
+      await riempi(H, '10.1038/171737a0');
+      await premi(H, 'Aggiungi');
+      await H.sleep(100);
+      const prima = (await H.testo());
+      await H.js(`document.querySelector('.cm-content').focus()`);
+      H.win().webContents.selectAll(); // selezionato quando arriva la risposta: non va sostituito
+      await H.aspetta(() => /\\cite/.test(H.leggi('P/main.tex')), 6000);
+      const main = H.leggi('P/main.tex');
+      const chiave = /\\cite\{([^}]+)\}/.exec(main)?.[1];
+      uguale(main.replace(/\\cite\{[^}]+\}/, ''), prima, 'il testo intorno');
+      assert.match(main, /PRI?N?\\cite\{[^}]+\}N?CIPALE/);
+      assert.notEqual(chiave, 'watson1953', 'la chiave già presa in un .bib troppo grande per l\'indice');
+      assert.ok(H.leggi('P/grande.bib').includes(`@article{${chiave},`), 'la voce scaricata c\'è, con la chiave citata');
+    },
+  },
+  {
+    // Logo richiamato da un .sty, e testo scritto mentre si rinomina.
+    nome: 'rename-in-style',
+    prepara: (H) => unProgetto(H, { 'main.tex': doc('PRINCIPALE\n\\includegraphics{logo}'), 'stile.sty': '\\newcommand{\\testa}{\\includegraphics{logo.png}}\r\n', 'logo.png': 'x' }),
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      const project = require(path.join(H.appDir, 'src', 'main', 'project.js'));
+      const { rename } = project;
+      project.rename = async (...a) => { await rename(...a); await H.sleep(500); };
+      await rinomina(H, 'logo.png', 'stemma.png');
+      await finestra(H, 'Aggiornare anche i collegamenti?');
+      assert.match(await corpo(H), /stile\.sty:1/);
+      await premi(H, 'Rinomina e aggiorna');
+      await H.sleep(200);
+      await H.scrivi('NUOVA\nRIGA\n'); // le righe scorrono prima che si correggano i collegamenti
+      await suDisco(H, 'P/stile.sty', '\\newcommand{\\testa}{\\includegraphics{stemma.png}}\r\n');
+      await suDisco(H, 'P/main.tex', 'NUOVA\nRIGA\n' + doc('PRINCIPALE\n\\includegraphics{stemma}'));
+    },
+  },
+  {
+    // Menu del tasto destro con del testo selezionato: vale il punto cliccato, non il cursore.
+    nome: 'context-menu-selection',
+    prepara: (H) => unProgetto(H, CAPITOLI),
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      await H.fuoco();
+      const p = await puntoDi(H, 'ref{sec:u');
+      await H.js(`document.querySelector('.cm-content').focus()`);
+      H.win().webContents.selectAll();
+      await H.sleep(150);
+      const s = await H.js(`window.__symbolAt(${p.x}, ${p.y})`);
+      uguale(s?.name, 'sec:uno', 'etichetta sotto il mouse');
+      H.menu({ action: 'rename-symbol', pos: s.pos });
+      await finestra(H, 'Rinomina etichetta');
+      assert.match(await corpo(H), /sec:uno/);
+    },
+  },
+  {
+    nome: 'delivery-check',
+    prepara: (H) => unProgetto(H, {
+      'main.tex': doc('PRINCIPALE \\ref{non:esiste}\n\\input{cap}\n% TODO: rileggere'),
+      'cap.tex': 'Testo\n\\label{a}\n\\label{a}\n\\includegraphics{manca}\n',
+    }),
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      H.menu('close-project');
+      await H.attendi(`!document.getElementById('welcome').hidden`, 'schermata iniziale');
+      uguale(await H.js(`document.querySelector('#project-menu [data-action="delivery-check"]').disabled`), true, 'senza progetto la voce è spenta');
+      H.apri(H.dir('P'));
+      await H.pronto('P', 'PRINCIPALE');
+      H.menu('delivery-check');
+      await H.attendi(`!document.getElementById('log-checks').hidden && /non:esiste/.test(document.getElementById('log-checks').textContent)`, 'controllo prima della consegna');
+      const testo = await H.js(`document.getElementById('log-checks').textContent`);
+      for (const atteso of [/manca/, /rileggere/, /cap\.tex:3/]) assert.match(testo, atteso);
+      // Clic su una riga: si apre il file in quel punto.
+      await H.js(`(() => { const r = [...document.querySelectorAll('#log-checks *')].filter(e => e.textContent.includes('cap.tex:4')).pop(); r.click(); })()`);
+      await H.attendi(`document.querySelector('.file-tab.active').dataset.path === 'cap.tex'`, 'cap.tex aperto');
+      await H.aspetta(async () => (await H.riga()) === 4, 3000);
+      uguale(await H.riga(), 4, 'riga aperta');
+      // Si aggiorna mentre si scrive.
+      H.scrivifile('P/manca.png', 'x');
+      await H.attendi(`!/cap\\.tex:4/.test(document.getElementById('log-checks').textContent)`, 'elenco aggiornato');
+      await H.scrivi('Z');
+      await H.attendi(`/ricompila per un controllo aggiornato/.test(document.getElementById('log-checks').textContent)`, 'avviso che il testo è cambiato');
+    },
+  },
+  {
+    nome: 'error-help',
+    prepara: (H) => unProgetto(H, { 'main.tex': doc('PRINCIPALE'), 'avvisi-finti.txt': 'warning: main.tex:3: Reference `x\' on page 1 undefined\n' }),
+    async esegui(H) {
+      await H.pronto('P', 'PRINCIPALE');
+      await H.js(`document.getElementById('btn-log').click()`);
+      await H.attendi(`!!document.querySelector('#log-problems .help')`, 'spiegazione in italiano');
+      assert.match(await H.js(`document.querySelector('#log-problems .msg').textContent`), /Reference `x' on page 1 undefined/);
+    },
+  },
+  {
+    // Niente finestre e niente download: solo la spiegazione nel log, e si continua a scrivere.
+    nome: 'biber-missing',
+    prepara: (H) => unProgetto(H, { 'main.tex': doc('PRINCIPALE') }),
+    async esegui(H) {
+      const tectonic = require(path.join(H.appDir, 'src', 'main', 'tectonic.js'));
+      const vera = tectonic.compile;
+      let manca = 'missing';
+      tectonic.compile = async (o) => {
+        const r = await vera(o);
+        return manca ? { ...r, ok: false, pdfPath: null, stderr: 'error: program not found\n', needsBiber: { reason: manca, version: '2.17' } } : r;
+      };
+      await H.pronto('P', 'PRINCIPALE');
+      H.menu('compile');
+      const nelLog = (re) => H.attendi(`${re}.test(document.getElementById('log-problems').textContent)`, String(re));
+      await nelLog(/biber 2\.17: su questo computer non c'è\..*backend=bibtex/);
+      uguale(await H.js(`document.querySelectorAll('#log-problems .diag').length`), 1, 'una riga sola');
+      uguale(await H.js(`document.querySelectorAll('#log-problems button').length`), 0, 'nessun pulsante');
+      assert.ok(await H.js(`document.getElementById('modal-backdrop').hidden`), 'nessuna finestra');
+      await H.fuoco();
+      await H.scrivi('NUOVA\n');
+      await suDisco(H, 'P/main.tex', 'NUOVA\n' + doc('PRINCIPALE'));
+      manca = 'mismatch';
+      H.menu('compile');
+      await nelLog(/quello installato è di un'altra versione/);
+      manca = null;
+      H.menu('compile');
+      await H.attendi(`/Compilato/.test(document.getElementById('status-msg').textContent) && !/biber/.test(document.getElementById('log-problems').textContent)`, 'compilazione riuscita');
+    },
+  },
+];

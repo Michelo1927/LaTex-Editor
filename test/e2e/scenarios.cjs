@@ -222,7 +222,7 @@ module.exports = [
       await H.js(`[...document.querySelectorAll('.fb-btn')].find(b => b.title.startsWith('Citazione')).click()`);
       await H.attendi(`!!document.querySelector('.fb-list li')`, 'elenco delle citazioni');
       const chiavi = await H.js(`[...document.querySelectorAll('.fb-list li')].map(l => l.textContent)`);
-      assert.ok(chiavi.includes('nuova'), `il selettore delle citazioni deve proporre "nuova", propone ${JSON.stringify(chiavi)}`);
+      assert.ok(chiavi.some((c) => c.startsWith('nuova')), `il selettore delle citazioni deve proporre "nuova", propone ${JSON.stringify(chiavi)}`);
     },
   },
   {
@@ -1212,4 +1212,5 @@ module.exports = [
       assert.ok(e?.ok, e?.messaggio || 'il primo processo è terminato senza esito: ' + primo.log());
     },
   },
+  ...require('./funzioni.cjs'),
 ];

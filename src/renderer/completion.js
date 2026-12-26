@@ -2,6 +2,7 @@
 import { snippetCompletion } from '@codemirror/autocomplete';
 import { commands, environments } from './latex-data.js';
 import { extractMacros } from './mathpreview.js';
+import { bibCites, citeByline, citesOf, filterCites, foldText, searchWords } from './bibtex.js';
 
 const REF_COMMANDS = new Set([
   'ref', 'eqref', 'autoref', 'cref', 'Cref', 'pageref', 'nameref', 'vref', 'Vref',
@@ -37,9 +38,24 @@ const envBeginOptions = environments.map((e) =>
 );
 
 // ---- project index
+// L'indice si rifà spesso mentre si scrive: un .bib rimasto uguale non si rilegge.
+let bibCache = new Map(); // percorso -> { content, keys, cites }
+
+function readBib(path, content) {
+  const old = bibCache.get(path);
+  if (old && old.content === content) return old;
+  const keys = [];
+  for (const m of content.matchAll(/@\s*([a-zA-Z]+)\s*[{(]\s*([^,\s{}]+)\s*,/g)) {
+    if (!/^(comment|string|preamble)$/i.test(m[1])) keys.push(m[2]);
+  }
+  return { content, keys, cites: bibCites(content, path) };
+}
+
 export function buildProjectIndex(files) {
   const labels = new Set();
   const citeKeys = new Set();
+  const cites = new Map(); // con chiavi ripetute vale la prima voce
+  const bibs = new Map();
   const paths = [];
   const macros = {};
   for (const f of files || []) {
@@ -51,13 +67,14 @@ export function buildProjectIndex(files) {
       for (const m of stripComments(content).matchAll(/\\label\s*\{([^{}]+)\}/g)) labels.add(m[1].trim());
       extractMacros(content, macros);
     } else if (/\.bib$/i.test(path)) {
-      for (const m of content.matchAll(/@\s*([a-zA-Z]+)\s*[{(]\s*([^,\s{}]+)\s*,/g)) {
-        if (/^(comment|string|preamble)$/i.test(m[1])) continue;
-        citeKeys.add(m[2]);
-      }
+      const bib = readBib(path, content);
+      bibs.set(path, bib);
+      for (const key of bib.keys) citeKeys.add(key);
+      for (const cite of bib.cites) if (!cites.has(cite.key)) cites.set(cite.key, cite);
     }
   }
-  return { labels: [...labels], citeKeys: [...citeKeys], files: paths, macros };
+  bibCache = bibs;
+  return { labels: [...labels], citeKeys: [...citeKeys], cites: [...cites.values()], files: paths, macros };
 }
 
 // ---- helpers
@@ -78,13 +95,56 @@ function simpleOptions(values, type, prefix = '') {
   return values.map((v) => ({ label: prefix + v, type }));
 }
 
-function argResult(context, kind, cmd, m, pos, index) {
+const TITLE_MAX = 60;
+const byName = new Intl.Collator();
+const citeOptions = new WeakMap(); // stessa voce, stesso oggetto: la scelta resta ferma mentre si scrive
+
+function citeOption(cite) {
+  let option = citeOptions.get(cite);
+  if (!option) {
+    const title = cite.title.length > TITLE_MAX ? `${cite.title.slice(0, TITLE_MAX).trimEnd()}…` : cite.title;
+    const detail = [citeByline(cite), title].filter(Boolean).join(' · ');
+    option = { label: cite.key, type: 'constant', ...(detail && { detail }) };
+    citeOptions.set(cite, option);
+  }
+  return option;
+}
+
+// Parti della chiave da sottolineare: [da, a, da, a, …] in ordine e senza sovrapposizioni.
+function keyMatches(key, words) {
+  const text = foldText(key);
+  if (text.length !== key.length) return [];
+  const out = [];
+  for (const [from, to] of words.map((w) => [text.indexOf(w), text.indexOf(w) + w.length]).sort((a, b) => a[0] - b[0])) {
+    if (from >= 0 && from >= (out[out.length - 1] ?? 0)) out.push(from, to);
+  }
+  return out;
+}
+
+// La ricerca guarda anche autore e titolo, quindi il filtro è nostro e non di CodeMirror:
+// niente validFor, e a ogni tasto `update` rifà subito l'elenco.
+function citeResult(index, query, from, source) {
+  const byKey = [...citesOf(index)].sort((a, b) => byName.compare(a.key, b.key));
+  const options = filterCites(byKey, query).map(citeOption);
+  if (!options.length) return null;
+  const words = searchWords(query);
+  return {
+    from,
+    options,
+    filter: false,
+    getMatch: (option) => keyMatches(option.label, words),
+    update: (_result, _from, _to, context) => source(context),
+  };
+}
+
+function argResult(context, kind, cmd, m, pos, index, source) {
   const arg = m[3];
   const listMode = kind === 'cite' || LIST_REF_COMMANDS.has(cmd);
   const cut = listMode ? arg.lastIndexOf(',') + 1 : 0;
   const raw = arg.slice(cut);
   const token = raw.trimStart();
   const from = pos - token.length;
+  if (kind === 'cite') return citeResult(index, token, from, source);
 
   let options;
   let validFor = /^[^,{}\s]*$/;
@@ -92,8 +152,6 @@ function argResult(context, kind, cmd, m, pos, index) {
     const docLabels = [];
     for (const lm of stripComments(context.state.doc.toString()).matchAll(/\\label\s*\{([^{}]+)\}/g)) docLabels.push(lm[1].trim());
     options = simpleOptions([...new Set([...index.labels, ...docLabels])], 'variable');
-  } else if (kind === 'cite') {
-    options = simpleOptions(index.citeKeys, 'constant');
   } else if (kind === 'tex') {
     options = simpleOptions(index.files.filter((f) => /\.tex$/i.test(f)).map((f) => f.replace(/\.tex$/i, '')), 'text');
     validFor = /^[^,{}]*$/;
@@ -145,11 +203,11 @@ function beginEndResult(context, which, m, pos, tagStart) {
 }
 
 /**
- * @param {() => {labels:string[], citeKeys:string[], files:string[]}} getProjectIndex
+ * @param {() => {labels:string[], citeKeys:string[], cites?:object[], files:string[]}} getProjectIndex
  * @returns {import('@codemirror/autocomplete').CompletionSource}
  */
 export function latexCompletionSource(getProjectIndex) {
-  return (context) => {
+  const source = (context) => {
     const pos = context.pos;
     const line = context.state.doc.lineAt(pos);
     const before = line.text.slice(0, pos - line.from);
@@ -176,7 +234,7 @@ export function latexCompletionSource(getProjectIndex) {
         } catch {
           index = null;
         }
-        return argResult(context, kind, cmd, m, pos, index || { labels: [], citeKeys: [], files: [] });
+        return argResult(context, kind, cmd, m, pos, index || { labels: [], citeKeys: [], files: [] }, source);
       }
       return null;
     }
@@ -188,4 +246,5 @@ export function latexCompletionSource(getProjectIndex) {
     if (word.from === word.to && !context.explicit) return null;
     return { from: word.from, options: commandOptions, validFor: /^\\[a-zA-Z@]*$/ };
   };
+  return source;
 }

@@ -3,14 +3,20 @@ import { createEditor } from './editor.js';
 import { FileTree } from './filetree.js';
 import { PdfViewer } from './pdfviewer.js';
 import { buildProjectIndex } from './completion.js';
-import { createFormatBar, figureSnippet } from './formatbar.js';
+import { createFormatBar, figureSnippet, slugify } from './formatbar.js';
 import { snippet } from '@codemirror/autocomplete';
 import { FileTabs } from './tabs.js';
 import { imageFolder, defaultImageName, imageExt, pathFromMain, insideFigure, loadsGraphicx } from './pasteimage.js';
+import { clipboardTable, tableLatex, tableRows, describeTable, insideTabular, insideArray } from './pastetable.js';
+import { parseBib, extractDoi } from './bibtex.js';
 import { SearchPanel } from './searchpanel.js';
 import { HistoryPanel } from './historypanel.js';
 import { OutlinePanel } from './outlinepanel.js';
 import { buildOutline, wordCount } from './texanalysis.js';
+import { runChecks } from './checks.js';
+import { ChecksPanel } from './checkspanel.js';
+import { explainDiagnostic } from './errorhelp.js';
+import { symbolAt, findDefinition, renameSymbolEdits, renameFileEdits, validName } from './refactor.js';
 import { playLetterDust } from './letterdust.js';
 
 const api = window.api;
@@ -34,6 +40,11 @@ const state = {
   rawOutput: '',
   rawLog: '',
   hasPdf: false,
+  needsBiber: null, // { reason, version }: l'ultima compilazione si è fermata perché manca biber
+  edits: 0, // cresce a ogni cambiamento dei sorgenti
+  editsAtRun: 0, // edits all'inizio dell'ultima compilazione
+  compiledEdits: 0, // edits della compilazione da cui viene diagnostics
+  compiled: false, // diagnostics viene da una compilazione arrivata in fondo
   dustDue: false, // il PDF di questo progetto non si è ancora visto: la prima volta è animato
 };
 
@@ -300,7 +311,7 @@ function setHasPdf(on, message = PDF_EMPTY) {
 
 /** Senza un progetto questi comandi non fanno niente: si vedono spenti. */
 function setProjectControls(on) {
-  const menu = ['export-zip', 'word-count', 'history', 'close-project'].map((a) => document.querySelector(`#project-menu [data-action="${a}"]`));
+  const menu = ['export-zip', 'delivery-check', 'word-count', 'history', 'close-project'].map((a) => document.querySelector(`#project-menu [data-action="${a}"]`));
   for (const b of [$('btn-sidebar'), $('btn-compile'), $('btn-compile-menu'), $('btn-history'), ...document.querySelectorAll('#layout-seg button'), ...menu]) b.disabled = !on;
 }
 
@@ -484,8 +495,11 @@ async function openProjectData(p) {
   state.writing.clear();
   state.revs.clear();
   state.diagnostics = [];
+  state.compiled = false;
+  state.needsBiber = null;
   state.rawOutput = state.rawLog = '';
   renderLog();
+  checksPanel.clear();
   $('status-compile').textContent = '';
   editor.reset();
   tree.expanded.clear();
@@ -500,6 +514,7 @@ async function openProjectData(p) {
   $('project-name').textContent = p.name;
   $('project-name').title = p.dir;
   updateMainInfo();
+  refreshChecks();
   $('welcome').hidden = true;
   tabs.reset((p.openTabs || []).filter(fileExists));
   const first = p.lastFile && fileExists(p.lastFile) ? p.lastFile : p.mainFile;
@@ -684,6 +699,54 @@ async function pasteImage(file) {
   }
 }
 
+/** Ctrl+V di celle copiate da Excel o simili: true se se ne occupa lei, altrimenti si incolla il testo come sempre. */
+function pasteTable(data) {
+  if (!state.project || !/\.tex$/i.test(editor.currentPath || '')) return false;
+  const table = clipboardTable(data);
+  if (!table) return false;
+  insertTable(table, data.text).catch((e) => toast(errMsg(e), 'error')).finally(() => editor.focus());
+  return true;
+}
+
+async function insertTable({ rows, align }, plain) {
+  const project = state.project;
+  const path = editor.currentPath;
+  const before = editor.view.state.sliceDoc(0, editor.view.state.selection.main.from);
+  const inside = insideTabular(before);
+  const asText = Symbol('testo');
+  const choice = await modal({
+    title: 'Incolla come tabella?',
+    body: inside
+      ? `Hai copiato ${describeTable(rows)}. Il cursore è già in una tabella: verranno inserite solo le righe.`
+      : `Hai copiato ${describeTable(rows)}. Didascalia della tabella (facoltativa):`,
+    input: inside ? null : { value: '' },
+    buttons: [
+      { label: 'Annulla', value: null },
+      { label: 'Solo il testo', value: asText },
+      { label: 'Tabella', value: true, primary: true },
+    ],
+  });
+  if (choice == null || state.project !== project) return;
+  if (editor.currentPath !== path) await openFile(path);
+  if (editor.currentPath !== path) return;
+  if (choice === asText) { editor.pasteText(plain); return; }
+  if (inside) { editor.insertText(tableRows(rows, { math: insideArray(before) })); return; }
+  const { state: st } = editor.view;
+  const { from } = st.selection.main;
+  const lineStart = st.doc.lineAt(from).from === from;
+  const caption = choice.replace(/\\.|[%&#]/gs, (x) => (x.length > 1 ? x : '\\' + x)); // un % nudo mangerebbe la graffa
+  const label = freeLabel('tab:' + (slugify(choice) || 'tabella'));
+  editor.insertText((lineStart ? '' : '\n') + tableLatex(rows, { caption, label, align }) + '\n');
+}
+
+/** Etichetta non ancora usata nel progetto: tab:dati, tab:dati-2… */
+function freeLabel(base) {
+  const used = new Set(state.index.labels);
+  let label = base;
+  for (let n = 2; used.has(label); n++) label = `${base}-${n}`;
+  return label;
+}
+
 // Immagini in formati che LaTeX non legge (es. webp, bmp) → png.
 async function toPng(blob) {
   const bmp = await createImageBitmap(blob);
@@ -838,6 +901,7 @@ function warnEncoding(path, encoding) {
 }
 
 function onDocChange(path, edState, { external = false } = {}) {
+  state.edits++;
   if (!external) {
     state.dirty.add(path);
     state.revs.set(path, (state.revs.get(path) || 0) + 1);
@@ -970,6 +1034,7 @@ async function syncFromDisk(names) {
     }
     if (/\.(tex|bib)$/i.test(p) && state.sources.get(p) !== text) {
       state.sources.set(p, text);
+      state.edits++;
       indexChanged = true;
     }
   }
@@ -1049,11 +1114,85 @@ async function importDropped(files, dir) {
   }
 }
 
+/** Righe della finestra di conferma: prima quelle che cambiano, poi quelle da guardare a mano. */
+function linkList(edits, unsure, unread = []) {
+  const row = (r, html) => `<li><small>${escapeHtml(r.file)}:${r.line}</small>${html}</li>`;
+  const list = (rows) => `<ul class="link-list">${rows.slice(0, 200).join('')}${rows.length > 200 ? `<li>… e altri ${rows.length - 200}</li>` : ''}</ul>`;
+  return (edits.length ? list(edits.map((e) => row(e, `<code>${escapeHtml(e.oldText)}</code> → <code>${escapeHtml(e.newText)}</code>`))) : '')
+    + (unsure.length ? `<p>Da controllare a mano, qui non cambio niente:</p>${list(unsure.map((u) => row(u, `<code>${escapeHtml(u.text.trim())}</code>`)))}` : '')
+    + (unread.length ? `<p>Non letti perché troppo grandi, da controllare a mano: ${escapeHtml(someNames(unread))}.</p>` : '');
+}
+
+/** Quello che serve per cercare i collegamenti: i sorgenti dell'editor più .sty, .cls e simili dal disco. */
+async function linkSources(project) {
+  const now = new Map(state.sources); // prima dell'attesa: durante una riscrittura è uguale al disco
+  const { sources, unread } = await api.fs.linkSources(project.dir);
+  for (const s of sources) now.set(s.path, s.content);
+  return { sources: now, unread };
+}
+
+const places = (n) => (n === 1 ? '1 punto' : `${n} punti`);
+
+/** Corregge su disco i punti dati da find(), dopo aver salvato una versione, e ricompila. */
+async function applyLinks(find) {
+  const r = await rewriteFiles(async (project) => {
+    const edits = await find(); // solo adesso: a testo salvato, righe e colonne sono quelle del disco
+    return edits.length ? api.fs.applyEdits(edits, project.dir) : { files: [], count: 0, skipped: [] };
+  });
+  await syncFromDisk(r.files);
+  if (r.skipped.length) {
+    await modal({
+      title: 'Alcuni file non sono stati aggiornati',
+      body: `Intanto erano cambiati, o non si riescono a scrivere: ${someNames(r.skipped)}. Sono rimasti com'erano: controlla lì i collegamenti a mano.`,
+    });
+  }
+  if (r.count) {
+    setStatus(`Aggiornati ${places(r.count)}. Per tornare indietro c'è la Cronologia`, 'ok');
+    compile();
+  }
+}
+
 async function renamePath(oldRel, newRel) {
   if (oldRel === newRel) return;
+  const owner = state.project;
   const moved = (p) => (p === oldRel || p.startsWith(oldRel + '/') ? newRel + p.slice(oldRel.length) : p);
+  const back = (p) => (p === newRel || p.startsWith(newRel + '/') ? oldRel + p.slice(newRel.length) : p);
+  let paths = allFiles();
+  const { mainFile } = owner;
+  /** Sempre con i nomi di prima, anche quando il file è già spostato (done). */
+  const links = async (done) => {
+    const { sources, unread } = await linkSources(owner);
+    const old = done ? new Map([...sources].map(([p, t]) => [back(p), t])) : sources;
+    return { ...renameFileEdits(oldRel, newRel, { sources: old, paths, mainFile }), unread };
+  };
+  let edits = [];
+  let unsure = [];
+  let unread = [];
+  try {
+    ({ edits, unsure, unread } = await links());
+  } catch (e) {
+    toast(`Collegamenti non controllati: ${errMsg(e)}`, 'error', 7000);
+  }
+  if (state.project !== owner) return;
+  let fix = false;
+  if (edits.length || unsure.length) {
+    const n = edits.length;
+    const choice = await modal({
+      title: n ? 'Aggiornare anche i collegamenti?' : 'Alcuni collegamenti vanno controllati',
+      html: true,
+      wide: true,
+      body: `<p>«${escapeHtml(oldRel)}» diventa «${escapeHtml(newRel)}»${n ? ` ed è usato in ${places(n)}` : ''}.</p>${linkList(edits, unsure, unread)}`,
+      buttons: n ? [{ label: 'Annulla', value: null }, { label: 'Rinomina soltanto', value: 'solo' }, { label: 'Rinomina e aggiorna', value: 'tutto', primary: true }]
+        : [{ label: 'Annulla', value: null }, { label: 'Rinomina', value: 'solo', primary: true }],
+    });
+    if (state.project !== owner) return;
+    if (!choice) { tree.render(); return; }
+    fix = choice === 'tutto';
+  }
   try {
     await exclusive(async () => {
+      if (fix) await api.history.protect([]);
+      paths = allFiles();
       await api.fs.rename(oldRel, newRel);
       editor.renameDoc(oldRel, newRel);
       tabs.rename(oldRel, newRel);
@@ -1080,7 +1219,101 @@ async function renamePath(oldRel, newRel) {
     tree.setSelected(editor.currentPath);
     $('current-file').textContent = editor.currentPath;
   }
+  if (!fix || state.project !== owner) return;
+  try {
+    await applyLinks(async () => (await links(true)).edits);
+  } catch (e) {
+    await modal({ title: 'Collegamenti non aggiornati', body: `Il nome è cambiato, ma i punti che lo usano no: ${errMsg(e)}` });
+  }
 }
+
+// ----------------------------------------------------------------- etichette, chiavi e definizioni
+const RENAMABLE = new Set(['label', 'ref', 'cite', 'bibkey']);
+const isDefinition = (s) => s.kind === 'label' || s.kind === 'bibkey';
+
+/** Etichetta, chiave o file scritto in quel punto del file aperto, o null. */
+function symbolHere(pos) {
+  const file = editor.currentPath;
+  if (!state.project || !/\.(tex|bib)$/i.test(file || '')) return null;
+  return symbolAt(editor.getText(file), pos, file, state.sources);
+}
+
+/** Va dove è definito quello che c'è in pos; false se lì non c'è niente da seguire. quiet: è un Ctrl+clic, che altrimenti aggiunge un cursore. */
+function goToDefinition(pos = editor.view.state.selection.main.head, { quiet = false } = {}) {
+  const symbol = symbolHere(pos);
+  if (!symbol || (quiet && isDefinition(symbol))) {
+    if (!quiet) toast('Metti il cursore su un riferimento, una citazione o un file', 'info');
+    return !quiet;
+  }
+  const def = findDefinition(symbol, { sources: state.sources, paths: allFiles(), mainFile: state.project.mainFile, file: editor.currentPath });
+  if (!def) {
+    toast(`«${symbol.name}» non c'è nel progetto`, 'info');
+    return true;
+  }
+  (async () => {
+    if (editor.currentPath !== def.file) await openFile(def.file);
+    if (def.line && editor.currentPath === def.file) editor.goToLine(def.line, { column: def.column, length: def.length });
+  })();
+  return true;
+}
+
+function startRenameSymbol(pos = editor.view.state.selection.main.head) {
+  const symbol = symbolHere(pos);
+  if (symbol && RENAMABLE.has(symbol.kind)) renameSymbol(symbol).catch((e) => toast(errMsg(e), 'error', 7000)).finally(() => editor.focus());
+  else if (symbol) toast('Per rinominare un file usa l\'elenco dei file a sinistra: i collegamenti si aggiornano da soli', 'info', 6000);
+  else toast('Metti il cursore su un\'etichetta o su una citazione', 'info');
+  return true;
+}
+
+async function renameSymbol(symbol) {
+  const project = state.project;
+  const isLabel = symbol.kind === 'label' || symbol.kind === 'ref';
+  const what = isLabel ? 'etichetta' : 'chiave';
+  let name = symbol.name;
+  let problem = '';
+  const find = async () => {
+    const { sources, unread } = await linkSources(project);
+    return { ...renameSymbolEdits(symbol, name, { sources }), unread };
+  };
+  let r;
+  do { // un nome che non va bene si corregge nella stessa finestra
+    name = await modal({
+      title: isLabel ? 'Rinomina etichetta' : 'Rinomina chiave',
+      body: `${problem ? problem + ' ' : ''}Nuovo nome per «${symbol.name}», in tutto il progetto:`,
+      input: { value: name },
+      buttons: [{ label: 'Annulla', value: null }, { label: 'Continua', value: true, primary: true }],
+    });
+    if (!name || name === symbol.name || state.project !== project) return;
+    problem = validName(symbol.kind, name);
+    if (problem) { problem = problem.replace(/[^.]$/, '$&.'); continue; }
+    r = await find();
+    if (state.project !== project) return;
+    if (r.conflict) problem = `C'è già un'${isLabel ? 'etichetta' : 'altra voce'} «${name}»: scegli un altro nome.`;
+  } while (problem);
+  if (r.error || r.missing || !r.edits.length) {
+    toast(r.error || (`Non trovo dove è definita l${isLabel ? "'" : 'a '}${what} «${symbol.name}»: non ho cambiato niente${r.unread.length ? `. File non letti perché troppo grandi: ${someNames(r.unread)}` : ''}`), 'error', 7000);
+    return;
+  }
+  const ok = await modal({
+    title: `Rinominare in ${places(r.edits.length)}?`,
+    html: true,
+    wide: true,
+    body: linkList(r.edits, r.unsure || [], r.unread),
+    buttons: [{ label: 'Annulla', value: false }, { label: 'Rinomina', value: true, primary: true }],
+  });
+  if (!ok || state.project !== project) return;
+  await applyLinks(async () => (await find()).edits);
+}
+
+/** Per il menu del tasto destro (main.js): cosa c'è sotto il mouse, e dove (pos torna indietro con la voce scelta). */
+window.__symbolAt = (x, y) => {
+  if (!$('modal-backdrop').hidden || !document.elementFromPoint(x, y)?.closest('#editor .cm-content')) return null;
+  const pos = editor.view.posAtCoords({ x, y });
+  const symbol = pos == null ? null : symbolHere(pos);
+  if (!symbol) return null;
+  if (editor.view.state.selection.main.empty) editor.view.dispatch({ selection: { anchor: pos } });
+  return { pos, name: symbol.name, canGo: !isDefinition(symbol), canRename: RENAMABLE.has(symbol.kind) };
+};
 
 async function removePath(node) {
   const ok = await modal({
@@ -1188,6 +1421,7 @@ async function compile(opts = {}) {
     return;
   }
   state.rawOutput = '';
+  state.editsAtRun = state.edits;
   setStatus('Compilazione in corso…');
   let res;
   try {
@@ -1272,7 +1506,11 @@ async function showResult(res) {
   state.diagnostics = res.diagnostics || [];
   state.rawOutput = res.output || state.rawOutput;
   state.rawLog = res.log || '';
+  state.compiled = !!res.pdf;
+  state.compiledEdits = state.editsAtRun;
+  state.needsBiber = res.needsBiber || null;
   renderLog();
+  refreshChecks();
   applyDiagnosticsToEditor();
   if (!res.pdf) return true;
   const viewer = pdf; // cambia se si apre un altro progetto durante il caricamento
@@ -1365,6 +1603,7 @@ function showLog(show, tab) {
   $('resizer-log').hidden = !visible;
   $('btn-log').setAttribute('aria-expanded', String(visible));
   if (tab) selectLogTab(tab);
+  else refreshChecks();
 }
 
 /** Apre o chiude il log su richiesta. Nella vista «PDF» il pannello non si vedrebbe: passa a «Entrambi». */
@@ -1379,6 +1618,30 @@ function selectLogTab(tab) {
   for (const b of document.querySelectorAll('.log-tabs button[data-tab]')) b.classList.toggle('active', b.dataset.tab === tab);
   $('log-problems').hidden = tab !== 'problems';
   $('log-raw').hidden = tab !== 'raw';
+  $('log-checks').hidden = tab !== 'checks';
+  refreshChecks();
+}
+
+let checksPanel;
+
+/** Scheda «Consegna»: quello che resta da sistemare. Si ricalcola solo mentre si vede. */
+function refreshChecks() {
+  if (!state.project || $('log-panel').hidden || $('log-checks').hidden) return;
+  try {
+    const bib = [];
+    for (const [file, text] of state.sources) if (/\.bib$/i.test(file)) for (const e of parseBib(text)) bib.push({ key: e.key, type: e.type, file, line: e.line });
+    const { compiled, diagnostics } = state;
+    const groups = runChecks({ sources: state.sources, paths: allFiles(), mainFile: state.project.mainFile, bib, diagnostics, compiled });
+    checksPanel.render(groups, { compiled, stale: state.compiledEdits !== state.edits, noMain: !state.project.mainFile });
+  } catch (e) {
+    console.error('Controllo prima della consegna:', e);
+  }
+}
+
+function deliveryCheck() {
+  if (!state.project) return;
+  if (state.settings.layoutMode === 'pdf') setLayout('split'); // nella vista «PDF» il pannello non si vedrebbe
+  showLog(true, 'checks');
 }
 
 const SEV_LABEL = { error: 'Errore', warning: 'Avviso', info: 'Info' };
@@ -1396,7 +1659,32 @@ function renderLog() {
   if (!diags.length) {
     box.innerHTML = '<div class="log-empty">Nessun problema. 🎉</div>';
   }
+  if (state.needsBiber) {
+    const row = document.createElement('div');
+    row.className = 'diag error';
+    const sev = document.createElement('span');
+    sev.className = 'sev';
+    sev.textContent = SEV_LABEL.error;
+    const { reason, version } = state.needsBiber;
+    const name = version ? `biber ${version}` : 'biber';
+    const msg = document.createElement('span');
+    msg.className = 'msg';
+    msg.textContent = `La bibliografia usa biblatex e ha bisogno del programma ${name}: `
+      + (reason === 'missing' ? 'su questo computer non c\'è.' : 'quello installato è di un\'altra versione.');
+    const help = document.createElement('span');
+    help.className = 'help';
+    const fix = document.createElement('b');
+    fix.textContent = `Installa ${name}, oppure carica il pacchetto con \\usepackage[backend=bibtex]{biblatex}, che non ne ha bisogno.`;
+    help.append(fix);
+    msg.append(help);
+    row.append(sev, msg);
+    box.appendChild(row);
+  }
+  const mainFile = state.project?.mainFile;
+  const preamble = (mainFile && state.sources.get(mainFile)) || '';
+  const stopped = diags.some((d) => d.severity === 'error');
   for (const d of diags) {
+    if (state.needsBiber && /^(?:program not found|No such file|the external tool exited)/i.test(d.message)) continue; // lo dice già la riga sopra
     const row = document.createElement('div');
     row.className = 'diag ' + d.severity;
     const sev = document.createElement('span');
@@ -1406,6 +1694,16 @@ function renderLog() {
     msg.className = 'msg';
     msg.textContent = d.message;
     msg.title = d.raw || d.message;
+    const help = explainDiagnostic(d, { preamble, stopped });
+    if (help) {
+      const text = document.createElement('span');
+      text.className = 'help';
+      text.textContent = help.text + ' ';
+      const fix = document.createElement('b');
+      fix.textContent = help.fix || '';
+      text.append(fix);
+      msg.append(text);
+    }
     const loc = document.createElement('span');
     loc.className = 'loc';
     loc.textContent = d.file ? `${d.file}${d.line ? ':' + d.line : ''}` : '';
@@ -1520,6 +1818,7 @@ function scheduleAnalysis() {
   analysisTimer = setTimeout(() => {
     if (!$('side-outline').hidden) refreshOutline();
     refreshWordCount();
+    refreshChecks();
   }, 800);
 }
 
@@ -1679,6 +1978,53 @@ async function labelVersion() {
 const citing = new Set(); // citazioni in attesa di Zotero: { path }, che segue il file se cambia nome
 
 async function zoteroCite() {
+  await insertCitation(async () => {
+    const st = await api.zotero.status();
+    if (!st.running) throw new Error('Zotero non è aperto. Avvialo e riprova.');
+    if (!st.betterBibtex) throw new Error('Per inserire citazioni serve il plugin Better BibTeX in Zotero.');
+    setStatus('Scegli i riferimenti nella finestra di Zotero…');
+    return api.zotero.pick();
+  });
+}
+
+/** Cita un articolo dal suo DOI: se la voce manca la scarica da doi.org e la aggiunge al .bib. */
+async function doiCite(doi) {
+  await insertCitation(async (taken) => {
+    const known = [];
+    for (const [p, text] of state.sources) if (/\.bib$/i.test(p)) known.push(...parseBib(text));
+    const same = known.find((e) => extractDoi(e.fields.doi || '')?.toLowerCase() === doi.toLowerCase());
+    if (same) return { keys: [same.key], bib: '' };
+    setStatus('Cerco il DOI…');
+    const { key, bib } = await api.doi.fetch(doi, [...new Set([...state.index.citeKeys, ...known.map((e) => e.key), ...taken])]);
+    return { keys: [key], bib, chosenHere: true };
+  });
+}
+
+async function askDoi() {
+  if (!state.project) return;
+  const project = state.project;
+  let text = '';
+  let body = 'DOI dell\'articolo o del libro, anche come indirizzo https://doi.org/…';
+  for (;;) {
+    text = await modal({
+      title: 'Cita da DOI',
+      body,
+      input: { value: text },
+      buttons: [{ label: 'Annulla', value: null }, { label: 'Aggiungi', value: true, primary: true }],
+    });
+    if (!text || state.project !== project) return;
+    const doi = extractDoi(text);
+    if (doi) { await doiCite(doi); return; }
+    body = 'Questo non sembra un DOI: di solito comincia con «10.», ad esempio 10.1038/171737a0';
+  }
+}
+
+/**
+ * Inserisce \cite nel file aperto, nel punto in cui si era, dopo aver aggiunto al .bib le voci date da
+ * find(chiavi già prese) -> { keys, bib }. chosenHere: la chiave l'abbiamo scelta noi, quindi se nel .bib
+ * ce n'è già una uguale è un'altra opera, e se ne sceglie un'altra.
+ */
+async function insertCitation(find) {
   const project = state.project;
   if (!project) return;
   const path = editor.currentPath;
@@ -1688,29 +2034,34 @@ async function zoteroCite() {
   }
   const target = { path };
   citing.add(target);
+  const point = editor.mark();
   try {
-    const st = await api.zotero.status();
-    if (!st.running) throw new Error('Zotero non è aperto. Avvialo e riprova.');
-    if (!st.betterBibtex) throw new Error('Per inserire citazioni serve il plugin Better BibTeX in Zotero.');
-    setStatus('Scegli i riferimenti nella finestra di Zotero…');
-    const { keys, bib } = await api.zotero.pick();
+    let { keys, bib, chosenHere } = await find([]);
     const stay = () => { // da ricontrollare dopo ogni attesa: anche l'altro progetto può avere un file con lo stesso nome
       if (state.project !== project) throw new Error('Citazione non inserita: intanto è stato aperto un altro progetto.');
     };
     stay();
     if (!keys.length) { setStatus('Nessuna citazione scelta'); return; }
-    const cite = `\\cite{${keys.join(',')}}`;
-    const lost = () => new Error(`${cite} non inserita: ${target.path} non c'è più o non si può aprire.`);
+    const cite = () => `\\cite{${keys.join(',')}}`;
+    const lost = () => new Error(`${cite()} non inserita: ${target.path} non c'è più o non si può aprire.`);
     await refreshTree();
     stay();
     if (!fileExists(target.path)) throw lost();
-    const r = await mergeBib(bib);
-    stay();
+    let r = { added: [] };
+    for (const taken = []; bib; ) {
+      r = await mergeBib(bib);
+      stay();
+      if (!chosenHere || r.added.includes(keys[0])) break;
+      taken.push(keys[0]);
+      if (taken.length > 5) throw new Error(`Citazione non inserita: in ${r.bibFile} c'è già un'altra voce «${keys[0]}».`);
+      ({ keys, bib, chosenHere } = await find(taken));
+      stay();
+    }
     if (editor.currentPath !== target.path && fileExists(target.path)) await openFile(target.path);
     stay();
     if (editor.currentPath !== target.path) throw lost(); // mai in un altro file
-    editor.insertText(cite);
-    setStatus(r.added.length ? `Aggiunte ${r.added.length} voci a ${r.bibFile}` : 'Citazione inserita', 'ok');
+    editor.insertAtMark(point, cite());
+    setStatus(r.added.length === 1 ? `Aggiunta 1 voce a ${r.bibFile}` : r.added.length ? `Aggiunte ${r.added.length} voci a ${r.bibFile}` : 'Citazione inserita', 'ok');
   } catch (e) {
     setStatus('Citazione non inserita', 'err');
     toast(errMsg(e), 'error', 7000);
@@ -1905,6 +2256,7 @@ function showShortcuts() {
     ['Ctrl+L', 'Mostra/nascondi log'], ['Ctrl+Maiusc+T', 'Tema chiaro/scuro'], ['Ctrl+rotellina sul PDF', 'Zoom'],
     ['Tasto destro sul PDF', 'Copia, mostra nel sorgente, cerca nel progetto'], ['F2 sull\'albero', 'Rinomina file'],
     ...(navigator.platform.startsWith('Mac') ? [] : [['Alt', 'Mostra la barra dei menu in alto (File, Modifica, … Aiuto)']]),
+    ['Ctrl+clic o F12', 'Vai all\'etichetta, alla voce del .bib o al file'], ['F2 nell\'editor', 'Rinomina l\'etichetta o la chiave in tutto il progetto'],
     ['Ctrl+Tab / Ctrl+Maiusc+Tab', 'Scheda successiva / precedente'], ['Ctrl+W', 'Chiudi la scheda'],
   ];
   modal({
@@ -1948,12 +2300,16 @@ const actions = {
     if (sel && !sel.includes('\n')) searchPanel.setQuery(sel);
   },
   'word-count': showWordCount,
+  'delivery-check': deliveryCheck,
+  'go-to-definition': () => goToDefinition(),
+  'rename-symbol': () => startRenameSymbol(),
   'show-outline': () => { setSidebarHidden(false); selectSide('outline'); },
   'toggle-sidebar': () => state.project && setSidebarHidden(!state.settings.sidebarHidden),
   'toggle-fullscreen': () => api.window.toggleFullScreen(),
   history: () => ($('history-view').hidden ? openHistory() : closeHistory()),
   'history-label': labelVersion,
   'zotero-cite': zoteroCite,
+  'doi-cite': askDoi,
   'zotero-library': zoteroLibrary,
   'layout-split': () => state.project && setLayout('split'),
   'layout-editor': () => state.project && setLayout('editor'),
@@ -1963,6 +2319,8 @@ const actions = {
 function runAction(a) {
   if (a && typeof a === 'object') {
     if (a.action === 'open-recent') openProjectDir(a.dir);
+    if (a.action === 'go-to-definition') goToDefinition(a.pos);
+    if (a.action === 'rename-symbol') startRenameSymbol(a.pos);
     return;
   }
   actions[a]?.();
@@ -1984,6 +2342,9 @@ async function init() {
     onChange: onDocChange,
     onDblClick: (line) => syncForward(line, { quiet: true }),
     onPasteImage: pasteImage,
+    onPasteTable: pasteTable,
+    onGoTo: goToDefinition,
+    onRename: startRenameSymbol,
     onCursor: ({ line, col }) => {
       $('status-cursor').textContent = `Riga ${line}, col ${col}`;
       if (outlinePanel && !$('side-outline').hidden && editor.currentPath) outlinePanel.setActive(editor.currentPath, line);
@@ -2018,6 +2379,12 @@ async function init() {
       editor.goToLine(line);
     },
   });
+  checksPanel = new ChecksPanel($('log-checks'), {
+    onOpen: async (file, line) => {
+      if (editor.currentPath !== file) await openFile(file);
+      if (line) editor.goToLine(line);
+    },
+  });
   searchPanel = new SearchPanel($('side-search'), {
     search: async (opts) => { await saveAll(); return api.search.run(opts); },
     replaceAll: async (opts) => {
@@ -2036,6 +2403,7 @@ async function init() {
     getImages: () => allFiles().filter((f) => IMAGE_FILE_RE.test(f)),
     getIndex: () => state.index,
     onZoteroCite: zoteroCite,
+    onAddDoi: doiCite,
   });
   for (const b of document.querySelectorAll('.side-tabs button')) b.onclick = () => selectSide(b.dataset.side);
   for (const b of document.querySelectorAll('#layout-seg button')) b.onclick = () => setLayout(b.dataset.layout);

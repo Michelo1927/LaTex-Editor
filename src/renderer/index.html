@@ -23,6 +23,7 @@
         <button data-action="export-zip">Esporta progetto (ZIP)…</button>
         <button data-action="import-zip">Importa progetto da ZIP…</button>
         <div class="dropdown-sep"></div>
+        <button data-action="delivery-check">Controllo prima della consegna</button>
         <button data-action="word-count">Conteggio parole</button>
         <button data-action="history">Cronologia delle versioni</button>
         <button data-action="settings">Impostazioni…</button>
@@ -103,11 +104,13 @@
       <div id="log-panel" hidden>
         <div class="log-tabs">
           <button data-tab="problems" class="active">Problemi</button>
+          <button data-tab="checks" title="Quello che resta da sistemare prima della consegna">Consegna</button>
           <button data-tab="raw">Output grezzo</button>
           <div class="spacer"></div>
           <button id="btn-log-close" class="icon-btn" title="Chiudi">✕</button>
         </div>
         <div id="log-problems" class="log-body"></div>
+        <div id="log-checks" class="log-body" hidden></div>
         <pre id="log-raw" class="log-body" hidden></pre>
       </div>
     </section>

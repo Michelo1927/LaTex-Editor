@@ -365,6 +365,51 @@ module.exports = [
     });
   }),
 
+  // ---- citazioni, controllo prima della consegna, spiegazioni, rinomina, tabelle incollate
+  gruppo('funzioni', prepara({
+    'capitoli/metodo.tex': TESI['capitoli/metodo.tex'] + 'Come in~\\cite{bianchi} e nella figura~\\ref{fig:che-non-esiste}, \\comandosbagliato.\n% TODO: aggiungere i dati di marzo\n\\label{eq:energia}\n',
+  }), async (H, f) => {
+    await aperta(H);
+    await H.fuoco();
+    const finestra = () => H.attendi(`!document.getElementById('modal-backdrop').hidden`, 'finestra di dialogo');
+    const chiudi = () => chiudiDialogo(H);
+    const via = () => H.js(`document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`);
+    for (const m of ['portatile', 'minima']) {
+      await f.finestra(m);
+      H.menu('delivery-check');
+      await H.attendi(`/fig:che-non-esiste/.test(document.getElementById('log-checks').textContent)`, 'controllo prima della consegna');
+      await f.neiDueTemi('consegna', async () => {});
+      await clic(H, '.log-tabs [data-tab="problems"]');
+      await f.neiDueTemi('spiegazioni', async () => {});
+      await f.neiDueTemi('cita-doi', async () => {
+        await clic(H, '#formatbar [title^="Citazione"]');
+        await H.attendi(`!!document.querySelector('.fb-pop input')`, 'riquadro delle citazioni');
+        await H.js(`(() => { const i = document.querySelector('.fb-pop input'); i.value = '10.1038/171737a0'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      }, via);
+      await f.neiDueTemi('rinomina', async () => {
+        await destro(H, '#filetree .tree-item[data-path="capitoli"]');
+        await H.js(`[...document.querySelectorAll('#context-menu button')].find(b => b.textContent === 'Rinomina').click()`);
+        await H.js(`document.querySelector('.tree-rename').value = 'parti'`);
+        H.tasto('Return');
+        await finestra();
+      }, chiudi);
+    }
+    await f.finestra('portatile');
+    await f.neiDueTemi('incolla-tabella', async () => {
+      await H.js(`(() => { const dt = new DataTransfer(); dt.setData('text/plain', 'a\\tb\\n1\\t2\\n'); dt.setData('text/html', '<table><tr><td>a</td><td>b</td></tr><tr><td>1</td><td>2</td></tr></table>');
+        const el = document.querySelector('.cm-content'); el.focus(); el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);
+      await finestra();
+    }, chiudi);
+    await f.neiDueTemi('cita', async () => {
+      await H.scrivi('\\cite{ali');
+      await H.attendi(`/Rossi/.test(document.querySelector('.cm-tooltip-autocomplete')?.textContent)`, 'suggerimenti di citazione');
+    }, async () => {
+      H.tasto('Escape');
+      await H.sleep(100);
+      await clic(H, '#formatbar [title^="Annulla"]');
+    });
+  }),
+
   // ---- schermata iniziale e finestre di dialogo
   gruppo('finestre', prepara(), async (H, f) => {
     await aperta(H);

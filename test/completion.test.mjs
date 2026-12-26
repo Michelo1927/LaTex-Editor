@@ -89,6 +89,74 @@ test('\\cite{ with comma separated list', () => {
   assert.ok(r3.labels.includes('fig:two'));
 });
 
+const bibIndex = buildProjectIndex([
+  { path: 'uno.bib', content: '@article{rossi2020,\n author={Rossi, Anna and Bianchi, Lea and Neri, Ugo},\n title={Gli algoritmi della Città},\n year=2020\n}\n\n@book{verdi1999, author={Giuseppe Verdi and Mario Rossi}, title={Opere scelte}, year={1999}}' },
+  { path: 'due.bib', content: '@misc{rossi2020, title={Doppione}}\n@misc{Zeta}' },
+]);
+
+function cite(docWithCursor, idx = bibIndex) {
+  const pos = docWithCursor.indexOf('|');
+  const state = EditorState.create({ doc: docWithCursor.replace('|', '') });
+  const res = latexCompletionSource(() => idx)(new CompletionContext(state, pos, false));
+  return { res, pos, state, labels: res ? res.options.map((o) => o.label) : null };
+}
+
+test('indice: cites con autore, anno, titolo, file e riga; vale la prima di due chiavi uguali', () => {
+  assert.deepEqual(bibIndex.cites, [
+    { key: 'rossi2020', authors: 'Rossi et al.', year: '2020', title: 'Gli algoritmi della Città', file: 'uno.bib', line: 1 },
+    { key: 'verdi1999', authors: 'Verdi e Rossi', year: '1999', title: 'Opere scelte', file: 'uno.bib', line: 7 },
+    { key: 'Zeta', authors: '', year: '', title: '', file: 'due.bib', line: 2 },
+  ]);
+});
+
+test('indice: un .bib uguale non si rilegge, uno cambiato sì', () => {
+  const content = '@misc{a, title={Uno}}';
+  const first = buildProjectIndex([{ path: 'x.bib', content }]).cites[0];
+  assert.equal(buildProjectIndex([{ path: 'x.bib', content }, { path: 'm.tex', content: 'ciao' }]).cites[0], first);
+  assert.equal(buildProjectIndex([{ path: 'x.bib', content: '@misc{a, title={Due}}' }]).cites[0].title, 'Due');
+  assert.equal(buildProjectIndex([{ path: 'y.bib', content }]).cites[0].file, 'y.bib');
+});
+
+test('\\cite: si cerca per parole in chiave, autori e titolo', () => {
+  assert.deepEqual(cite('\\cite{citta|}').labels, ['rossi2020']);
+  assert.deepEqual(cite('\\cite{ROSSI al|}').labels, ['rossi2020']);
+  assert.deepEqual(cite('\\cite{bianchi 2020|}').labels, ['rossi2020']); // autore nascosto da «et al.»
+  assert.deepEqual(cite('\\cite{rossi|}').labels, ['rossi2020', 'verdi1999']);
+  assert.equal(cite('\\cite{rossi zzz|}').labels, null);
+  assert.deepEqual(cite('\\cite{|}').labels, ['rossi2020', 'verdi1999', 'Zeta']);
+  const { res } = cite('\\cite{verdi|}');
+  assert.equal(res.options[0].detail, 'Verdi e Rossi 1999 · Opere scelte');
+  assert.equal(res.options[0].apply, undefined);
+  assert.deepEqual(res.getMatch(res.options[0]), [0, 5]);
+});
+
+test('\\cite: si sostituisce tutto il testo cercato dopo l\'ultima virgola', () => {
+  const { res, pos } = cite('\\cite{verdi1999, rossi ali|}');
+  assert.equal(res, null);
+  const r = cite('\\cite{verdi1999, rossi alg|}');
+  assert.deepEqual(r.labels, ['rossi2020']);
+  assert.equal(r.res.from, r.pos - 'rossi alg'.length);
+  assert.equal(pos, r.pos);
+});
+
+test('\\cite: l\'elenco si rifà a ogni tasto', () => {
+  const a = cite('\\cite{rossi|}');
+  assert.equal(a.res.filter, false);
+  assert.equal(a.res.validFor, undefined);
+  const b = cite('\\cite{rossi opere|}');
+  const next = a.res.update(a.res, 6, b.pos, new CompletionContext(b.state, b.pos, false));
+  assert.deepEqual(next.options.map((o) => o.label), ['verdi1999']);
+  assert.equal(next.options[0], a.res.options[1]); // stesso oggetto: la scelta resta ferma
+  const c = cite('\\cite{rossi}|');
+  assert.equal(a.res.update(a.res, 6, c.pos, new CompletionContext(c.state, c.pos, false)), null);
+});
+
+test('\\cite: senza cites nell\'indice si usano le chiavi', () => {
+  const old = { labels: [], citeKeys: ['beta', 'alfa'], files: [] };
+  assert.deepEqual(cite('\\cite{|}', old).labels, ['alfa', 'beta']);
+  assert.deepEqual(cite('\\cite{be|}', old).labels, ['beta']);
+});
+
 test('file arguments', () => {
   assert.deepEqual(run('\\input{|').labels, ['main', 'chap/two']);
   assert.deepEqual(run('\\includegraphics[width=3cm]{im|').labels.sort(), ['img/doc.pdf', 'img/pic.png']);

@@ -187,7 +187,25 @@ async function readIndexSources(projectDir, tree) {
   return out;
 }
 
+/**
+ * Per le rinomine: gli altri file in cui LaTeX può nominare un file o un'etichetta, e quelli che non si
+ * sono letti (troppo grandi o illeggibili, compresi i .tex e .bib che mancano da readIndexSources).
+ */
+async function readLinkSources(projectDir, tree) {
+  const sources = [];
+  const unread = [];
+  for (const f of flattenFiles(tree).filter((p) => /\.(tex|bib|sty|cls|tikz|pgf|ltx)$/i.test(p))) {
+    try {
+      const abs = resolveSafe(projectDir, f);
+      if ((await fsp.stat(abs)).size > 2 * 1024 * 1024) unread.push(f);
+      else if (!/\.(tex|bib)$/i.test(f)) sources.push({ path: f, content: (await textfile.readTextFile(abs)).text });
+    } catch { unread.push(f); }
+  }
+  return { sources, unread };
+}
+
 module.exports = {
+  readLinkSources,
   toRel, resolveSafe, isTextFile, listTree, flattenFiles, openText, readText, readBinary, writeText,
   createFile, createFolder, rename, remove, importPaths, detectMainFile, readIndexSources,
   safeFileBase, saveImage,

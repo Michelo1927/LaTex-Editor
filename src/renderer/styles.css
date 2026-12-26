@@ -140,7 +140,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 #menu-auto[aria-checked="true"]::before { content: '✓'; position: absolute; left: 11px; color: var(--accent-text); font-weight: 700; }
 .dropdown button {
   display: block; width: 100%; padding: 7px 12px;
-  border: 0; border-radius: 4px; background: transparent; text-align: left;
+  border: 0; border-radius: 4px; background: transparent; text-align: left; white-space: nowrap;
 }
 .dropdown button:hover:not(:disabled) { background: var(--hover); }
 .dropdown button:disabled { opacity: 0.45; cursor: default; }
@@ -279,12 +279,21 @@ pre.log-body { padding: 8px 12px; font: 12px/1.45 var(--font-mono); white-space:
 .diag.warning .sev { color: var(--warning-text); }
 .diag.info .sev { color: var(--info-text); }
 .diag .msg { flex: 1; user-select: text; }
+.diag .help { display: block; margin-top: 3px; color: var(--text-dim); }
+.diag .help b { color: var(--text); font-weight: 600; }
+.diag .tb-btn { margin-top: 6px; border-color: var(--border); background: var(--panel-2); color: var(--text); }
+.diag .tb-btn:hover { border-color: var(--accent); }
+.link-list { max-height: 220px; margin: 8px 0; padding: 0; overflow: auto; list-style: none; border: 1px solid var(--border); border-radius: var(--radius); }
+.link-list li { padding: 5px 8px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.link-list li:last-child { border-bottom: 0; }
+.link-list code { font: 12px/1.4 var(--font-mono); color: var(--text); }
+.link-list small { display: block; color: var(--text-dim); }
 .diag .loc { font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); white-space: nowrap; }
-/* colonna stretta: file e riga sotto il messaggio */
+/* colonna stretta: file e riga accanto alla gravità, il messaggio sotto a tutta larghezza */
 @container (max-width: 480px) {
   .diag { flex-wrap: wrap; row-gap: 2px; }
-  .diag .msg { flex-basis: calc(100% - 72px); min-width: 0; overflow-wrap: anywhere; }
-  .diag .loc { flex-basis: 100%; padding-left: 72px; white-space: normal; overflow-wrap: anywhere; }
+  .diag .msg { order: 1; flex-basis: 100%; min-width: 0; overflow-wrap: anywhere; }
+  .diag .loc { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 }
 .log-empty { padding: 18px; color: var(--text-dim); }
 

@@ -23,11 +23,28 @@ import { findMathAt } from './mathpreview.js';
 import { minimalChange } from './diff.js';
 import { rebase } from './rebase.js';
 
+// Punti da ritrovare più tardi anche se intanto si scrive altrove: id -> { from, to } (vedi mark).
+const setMark = StateEffect.define(); // { id, range }: range null lo toglie
+const marksField = StateField.define({
+  create: () => new Map(),
+  update(marks, tr) {
+    if (!marks.size && !tr.effects.some((e) => e.is(setMark))) return marks;
+    const next = new Map();
+    for (const [id, r] of marks) next.set(id, { from: tr.changes.mapPos(r.from, -1), to: tr.changes.mapPos(r.to, -1) });
+    for (const e of tr.effects) {
+      if (!e.is(setMark)) continue;
+      if (e.value.range) next.set(e.value.id, e.value.range);
+      else next.delete(e.value.id);
+    }
+    return next;
+  },
+});
+
 const lightTheme = EditorView.theme({
   '&': { backgroundColor: '#ffffff', color: '#1f2328' },
   '.cm-gutters': { backgroundColor: '#f6f7f9', color: '#8a939d', borderRight: '1px solid #e3e6ea' },
   // La selezione è disegnata DIETRO il testo: la riga attiva deve essere trasparente,
-  // altrimenti la copre. Selezione in azzurro, ben distinta dal verde della riga attiva.
+  // altrimenti la copre. Selezione in blu chiaro, ben distinta dal verde della riga attiva.
   '.cm-activeLine': { backgroundColor: 'rgba(47, 143, 70, 0.06)' },
   '.cm-activeLineGutter': { backgroundColor: '#e6f0e8', color: '#2f8f46' },
   '.cm-selectionBackground': { backgroundColor: '#d7e4f5 !important' },
@@ -151,7 +168,8 @@ function wrapWith(cmd) {
 
 export function createEditor(parent, opts) {
   const {
-    onChange = () => {}, onCursor = () => {}, onDblClick = () => {}, onPasteImage = null,
+    onChange = () => {}, onCursor = () => {}, onDblClick = () => {}, onPasteImage = null, onPasteTable = null,
+    onGoTo = () => false, onRename = () => false,
     getIndex = () => ({ labels: [], citeKeys: [], files: [] }),
     dark = false, fontSize = 14,
   } = opts;
@@ -194,6 +212,7 @@ export function createEditor(parent, opts) {
     highlightActiveLineGutter(),
     highlightSpecialChars(),
     history(),
+    marksField,
     foldGutter(),
     drawSelection(),
     dropCursor(),
@@ -220,6 +239,8 @@ export function createEditor(parent, opts) {
       { key: 'Mod-b', run: wrapWith('textbf') },
       { key: 'Mod-i', run: wrapWith('textit') },
       { key: 'Mod-/', run: toggleComment },
+      { key: 'F12', run: (v) => onGoTo(v.state.selection.main.head) },
+      { key: 'F2', run: (v) => onRename(v.state.selection.main.head) },
       ...closeBracketsKeymap,
       ...defaultKeymap,
       ...searchKeymap,
@@ -237,10 +258,24 @@ export function createEditor(parent, opts) {
         if (pos != null) setTimeout(() => onDblClick(v.state.doc.lineAt(pos).number), 0);
         return false;
       },
-      // Incolla di un'immagine (es. uno screenshot): se negli appunti c'è anche del testo vince il testo.
+      // Ctrl+clic su un riferimento, una citazione o un file: va dove è definito.
+      mousedown: (e, v) => {
+        if (!currentPath || e.button !== 0 || e.altKey || e.shiftKey || !(navigator.platform.startsWith('Mac') ? e.metaKey : e.ctrlKey)) return false;
+        const pos = v.posAtCoords({ x: e.clientX, y: e.clientY });
+        if (pos == null || !onGoTo(pos, { quiet: true })) return false;
+        e.preventDefault();
+        return true;
+      },
+      // Incolla di celle (Excel, pagine web) o di un'immagine (es. uno screenshot): fra testo e immagine vince il testo.
       paste: (e) => {
         const dt = e.clipboardData;
-        if (!onPasteImage || !currentPath || !dt || dt.types.includes('text/plain')) return false;
+        if (!currentPath || !dt) return false;
+        if (dt.types.includes('text/plain')) {
+          if (!onPasteTable || !onPasteTable({ text: dt.getData('text/plain'), html: dt.getData('text/html') })) return false;
+          e.preventDefault();
+          return true;
+        }
+        if (!onPasteImage) return false;
         const file = [...dt.files].find((f) => f.type.startsWith('image/'));
         if (!file) return false;
         e.preventDefault();
@@ -404,6 +439,27 @@ export function createEditor(parent, opts) {
     },
     focus: () => view.focus(),
     openSearch: () => openSearchPanel(view),
+    /** Come Ctrl+V: con più cursori, o più selezioni, scrive in ognuno. */
+    pasteText(text) {
+      view.dispatch(view.state.replaceSelection(view.state.toText(text)), { userEvent: 'input.paste', scrollIntoView: true });
+      view.focus();
+    },
+    /** Ricorda la selezione di adesso, per insertAtMark: resta giusta anche se si scrive o si apre un altro file. */
+    mark() {
+      const { from, to } = view.state.selection.main;
+      const id = Symbol('punto');
+      view.dispatch({ effects: setMark.of({ id, range: { from, to } }) });
+      return id;
+    },
+    /** Inserisce dove si era chiamato mark(). Se intanto il cursore è altrove, lì non cambia niente. */
+    insertAtMark(id, text) {
+      const at = view.state.field(marksField).get(id);
+      const { from, to } = view.state.selection.main;
+      if (at) view.dispatch({ effects: setMark.of({ id, range: null }) });
+      if (!at || (at.from === from && at.to === to)) { api.insertText(text); return; }
+      view.dispatch({ changes: { from: at.to, insert: text }, userEvent: 'input' });
+      view.focus();
+    },
     insertText(text) {
       const { from, to } = view.state.selection.main;
       view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input' });

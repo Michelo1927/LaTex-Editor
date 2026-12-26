@@ -4,6 +4,7 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
+const { needsBiber } = require('./biber');
 
 const IS_WIN = process.platform === 'win32';
 const EXE_NAME = IS_WIN ? 'tectonic.exe' : 'tectonic';
@@ -201,12 +202,20 @@ function freshFile(p, startMs) {
 // (--reruns 0). Se dopo la passata gli ausiliari sono cambiati (nuovo \label o \cite)
 // si ripete, come fa latexmk, finché non si stabilizzano.
 // Con --only-cached Tectonic non controlla la rete; se manca un pacchetto si riprova online.
+//
+// Con biblatex Tectonic lancia biber dopo la prima passata: con --reruns 0 il .bbl nuovo si legge
+// solo alla passata dopo, che parte perché è cambiato. Una citazione nuova ne chiede 3 (il .bbl,
+// poi l'.aux che lo descrive, poi la conferma); una modifica al testo sempre 1.
 
 const PREV_DIR = '.prev';
 const MAX_INCREMENTAL_RUNS = 4;
 // Se la prima passata dura meno, tanto vale aspettare le altre invece di mostrare il PDF due volte.
 const PARTIAL_MIN_MS = 3000;
 const OUTPUT_EXTS = new Set(['.pdf', '.log', '.blg', '.xdv']);
+
+/** File di servizio di biblatex che LaTeX scrive e non rilegge: .bcf per biber, .run.xml per chi compila.
+ *  Il secondo cambia ancora quando il PDF è già giusto: confrontarlo costerebbe una passata in più. */
+const WRITE_ONLY = /\.(?:bcf|run\.xml)$/i;
 
 /** Elenca (relativi) gli ausiliari presenti in dir, escluse le uscite e PREV_DIR. */
 function listAux(dir) {
@@ -223,7 +232,10 @@ function listAux(dir) {
     }
   };
   walk(dir, '');
-  return out.sort();
+  // Con biber Tectonic copia fra gli ausiliari anche i .bib del progetto: tenerli in PREV_DIR
+  // farebbe trovare la copia vecchia di un .bib rinominato o cancellato.
+  const biber = out.some((f) => /\.bcf$/i.test(f));
+  return out.filter((f) => !WRITE_ONLY.test(f) && !(biber && /\.bib$/i.test(f))).sort();
 }
 
 function readOrNull(p) { try { return fs.readFileSync(p); } catch { return null; } }
@@ -314,6 +326,8 @@ function runTectonic({ tectonicPath, projectDir, args, state, onOutput }) {
  * @param {(r: object) => Promise<void>} [o.onPartial] chiamata dopo la prima passata, se ne servono
  *   altre e quella è durata almeno partialMinMs: il PDF è già leggibile, ma indice e riferimenti
  *   possono avere numeri vecchi. La passata dopo parte solo quando ha finito (riscrive gli stessi file).
+ * Se la compilazione fallisce perché biber manca o è della versione sbagliata, il risultato ha
+ *   needsBiber: { reason: 'missing' | 'mismatch', version }.
  */
 async function compile({ tectonicPath, projectDir, mainFile, outDir, onOutput, onPartial, partialMinMs = PARTIAL_MIN_MS, incremental = true, offline = true }) {
   if (current) cancelCompile();
@@ -349,6 +363,7 @@ async function compile({ tectonicPath, projectDir, mainFile, outDir, onOutput, o
     const logText = freshFile(log, runStart) ? fs.readFileSync(log, 'utf8') : '';
     r.ok = r.exitCode === 0 && freshFile(pdf, runStart);
     r.logText = logText;
+    r.needsBiber = r.ok ? null : needsBiber({ stderr: r.stderr, log: logText });
     return r;
   };
 
@@ -366,6 +381,7 @@ async function compile({ tectonicPath, projectDir, mainFile, outDir, onOutput, o
       cancelled: state.cancelled,
       runs,
       mode,
+      needsBiber: last.needsBiber || null,
     };
   };
 
@@ -375,7 +391,7 @@ async function compile({ tectonicPath, projectDir, mainFile, outDir, onOutput, o
     for (;;) {
       last = await once(incr);
       if (state.cancelled) break;
-      if (last.ok) break;
+      if (last.ok || last.needsBiber) break;
       // pacchetto non ancora scaricato: riprova online (lo scarica)
       if (useCache && missingFile(errorLines(last.logText, last.stderr))) { useCache = false; continue; }
       // ausiliari vecchi incompatibili: riprova da zero

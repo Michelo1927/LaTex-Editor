@@ -12,6 +12,8 @@ const synctex = require('./synctex');
 const { templates } = require('./templates');
 const archive = require('./archive');
 const search = require('./search');
+const { applyEdits } = require('./applyedits');
+const { fetchDoi } = require('./doi');
 const { createHistory } = require('./history');
 const zotero = require('./zotero');
 const { createUpdater } = require('./updater');
@@ -282,6 +284,10 @@ function buildMenu() {
         { type: 'separator' },
         { label: 'Trova e sostituisci', accelerator: 'CmdOrCtrl+F', click: m('find') },
         { label: 'Cerca nel progetto', accelerator: 'CmdOrCtrl+Shift+F', click: m('project-search') },
+        { type: 'separator' },
+        // F12 e F2 li gestisce l'editor: nell'albero dei file F2 rinomina il file.
+        { label: 'Vai alla definizione', accelerator: 'F12', registerAccelerator: false, click: m('go-to-definition') },
+        { label: 'Rinomina etichetta o chiave…', accelerator: 'F2', registerAccelerator: false, click: m('rename-symbol') },
       ],
     },
     {
@@ -298,11 +304,13 @@ function buildMenu() {
     {
       label: 'Strumenti',
       submenu: [
+        { label: 'Controllo prima della consegna', click: m('delivery-check') },
         { label: 'Conteggio parole', click: m('word-count') },
         { label: 'Struttura del documento', click: m('show-outline') },
         { label: 'Cronologia delle versioni', accelerator: 'CmdOrCtrl+H', click: m('history') },
         { label: 'Salva una versione con etichetta…', click: m('history-label') },
         { type: 'separator' },
+        { label: 'Aggiungi una citazione da DOI…', click: m('doi-cite') },
         { label: 'Zotero: inserisci citazione…', click: m('zotero-cite') },
         { label: 'Zotero: importa la libreria nel .bib…', click: m('zotero-library') },
       ],
@@ -402,6 +410,7 @@ async function compileResult(p, res) {
   return {
     ok: !!res.ok && !!pdf,
     hasErrors,
+    needsBiber: res.needsBiber || null,
     exitCode: res.exitCode,
     pdf,
     diagnostics,
@@ -740,15 +749,29 @@ function registerIpc() {
     needHistory();
     return takeSnapshot({ label, auto: false }); // chiesta dall'utente: se non riesce deve saperlo
   });
-  /** Salva lo stato attuale prima di ripristinare: se non riesce, quello che si sta per sostituire andrebbe perso. */
-  const beforeRestore = async (store, rels) => {
+  /** Salva lo stato attuale prima di riscrivere dei file: se non riesce, quello che si sta per sostituire andrebbe perso. */
+  const protect = async (store, rels, notDone) => {
     try {
       if (store !== history) throw new Error('intanto è stato aperto un altro progetto');
       await takeSnapshot({ required: rels });
     } catch (e) {
-      throw new Error(`Non ho ripristinato niente: la versione attuale non si può salvare nella cronologia (${e.message})`);
+      throw new Error(`${notDone}: la versione attuale non si può salvare nella cronologia (${e.message})`);
     }
   };
+  const beforeRestore = (store, rels) => protect(store, rels, 'Non ho ripristinato niente');
+  handle('history:protect', (rels) => protect(needHistory(), rels, 'Non ho cambiato niente'));
+  // Rinomina di file, etichette e chiavi: corregge i punti che le usano, in più file insieme.
+  handle('fs:linkSources', async (dir) => {
+    if (requireProject().dir !== dir) throw new Error('Intanto è stato aperto un altro progetto');
+    return project.readLinkSources(dir, await project.listTree(dir));
+  });
+  handle('fs:applyEdits', async (edits, dir) => {
+    if (requireProject().dir !== dir) throw new Error('Intanto è stato aperto un altro progetto');
+    await protect(needHistory(), [...new Set(edits.map((e) => e.file))], 'Collegamenti non aggiornati');
+    const r = await applyEdits(dir, edits);
+    if (r.count) scheduleSnapshot();
+    return r;
+  });
   handle('history:restoreFile', async (id, rel) => {
     const [store, { dir }] = [needHistory(), current];
     await beforeRestore(store, [rel]);
@@ -791,6 +814,8 @@ function registerIpc() {
     const rel = await bibTarget();
     return { added: await mergeInto(rel, bib), bibFile: rel };
   });
+
+  handle('doi:fetch', (doi, existingKeys) => fetchDoi(doi, { existingKeys }));
 
   // impostazioni
   handle('settings:get', () => {
@@ -894,8 +919,14 @@ function createWindow() {
     if (!url.startsWith('app://')) e.preventDefault();
   });
   // Menu contestuale: suggerimenti ortografici + taglia/copia/incolla.
-  win.webContents.on('context-menu', (_e, params) => {
+  win.webContents.on('context-menu', async (_e, params) => {
     const items = [];
+    // Etichetta, chiave o file sotto il mouse nell'editor (null altrove).
+    const symbol = params.isEditable
+      ? await win.webContents.executeJavaScript(`window.__symbolAt?.(${params.x}, ${params.y}) ?? null`).catch(() => null) : null;
+    if (symbol?.canGo) items.push({ label: 'Vai alla definizione', click: () => send('menu', { action: 'go-to-definition', pos: symbol.pos }) });
+    if (symbol?.canRename) items.push({ label: `Rinomina «${symbol.name}»…`, click: () => send('menu', { action: 'rename-symbol', pos: symbol.pos }) });
+    if (items.length) items.push({ type: 'separator' });
     if (params.misspelledWord) {
       for (const s of params.dictionarySuggestions.slice(0, 6)) {
         items.push({ label: s, click: () => win.webContents.replaceMisspelling(s) });

@@ -1,6 +1,7 @@
 // Formatting toolbar for the LaTeX editor (CodeMirror 6).
 import { snippet } from '@codemirror/autocomplete';
 import { undo, redo } from '@codemirror/commands';
+import { citeByline, citesOf, extractDoi, filterCites } from './bibtex.js';
 
 /* ------------------------------------------------------------------ */
 /* Pure helpers (exported for tests)                                  */
@@ -121,6 +122,12 @@ export function filterItems(items, query) {
   return pre.concat(inc);
 }
 
+/** Righe del popover «Citazione»: l'aggiunta dal DOI, se se n'è scritto uno, poi le voci trovate. */
+export function citeRows(cites, query, withDoi) {
+  const doi = withDoi ? extractDoi(query) : null;
+  return doi ? [{ doi }, ...filterCites(cites, doi)] : filterCites(cites, query);
+}
+
 /* ------------------------------------------------------------------ */
 /* CSS                                                                 */
 /* ------------------------------------------------------------------ */
@@ -142,6 +149,17 @@ const CSS = `
 .fb-list{list-style:none;margin:6px 0 0;padding:0;max-height:220px;overflow:auto}
 .fb-list li,.fb-menu-item{padding:4px 8px;border-radius:calc(var(--radius) - 2px);cursor:pointer;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fb-list li.fb-active,.fb-list li:hover,.fb-menu-item:hover{background:var(--selected)}
+.fb-cite{width:420px}
+.fb-cite .fb-list{max-height:min(300px,max(96px,var(--fb-room,300px)))}
+.fb-cite .fb-list li>div{display:flex;align-items:baseline;gap:12px;min-width:0}
+.fb-cite .fb-list span{overflow:hidden;text-overflow:ellipsis}
+.fb-by{flex:1 1 auto;min-width:0}
+.fb-key{flex:0 1 auto;max-width:60%;font-family:var(--font-mono);font-size:12px}
+.fb-key:first-child{max-width:100%;color:var(--text)}
+.fb-by+.fb-key,.fb-title{color:var(--text-dim)}
+.fb-title{font-size:12px;line-height:1.4}
+.fb-list .fb-active span,.fb-list li:hover span{color:var(--text)}
+.fb-add{font-weight:600}
 .fb-empty{padding:6px 8px;color:var(--text-dim);font-size:12px;white-space:normal}
 .fb-menu-item{display:block;width:100%;border:0;background:transparent;color:var(--text);text-align:left;font:inherit;font-size:13px}
 .fb-menu-item:focus{outline:none}
@@ -189,7 +207,7 @@ const ICONS = {
 
 let uid = 0;
 
-export function createFormatBar(container, { getView, getImages, getIndex, onZoteroCite } = {}) {
+export function createFormatBar(container, { getView, getImages, getIndex, onZoteroCite, onAddDoi } = {}) {
   injectStyle();
   const id = ++uid;
   const root = document.createElement('div');
@@ -404,7 +422,15 @@ export function createFormatBar(container, { getView, getImages, getIndex, onZot
     }
   }
 
-  function picker(el, items, placeholder, emptyText, onPick) {
+  /**
+   * Campo con elenco filtrato. `find(testo)` dà le voci da mostrare, `paint(li, voce)` le disegna,
+   * `allowTyped(testo)` dice se Invio può inserire il testo digitato quando non c'è nulla.
+   */
+  function picker(el, items, placeholder, emptyText, onPick, {
+    find = (q) => filterItems(items, q),
+    paint = (li, it) => { li.textContent = it; },
+    allowTyped = () => true,
+  } = {}) {
     const input = mk('input');
     input.type = 'text';
     input.placeholder = placeholder;
@@ -417,15 +443,18 @@ export function createFormatBar(container, { getView, getImages, getIndex, onZot
       onPick(value);
     };
     function render() {
-      shown = filterItems(items, input.value).slice(0, 200);
+      shown = find(input.value).slice(0, 200);
       active = Math.min(active, Math.max(0, shown.length - 1));
       list.textContent = '';
       if (!shown.length) {
-        list.appendChild(mk('li', 'fb-empty', input.value.trim() ? 'Nessun risultato: Invio inserisce il testo digitato.' : emptyText));
+        const typed = input.value.trim();
+        const none = allowTyped(typed) ? 'Nessun risultato: Invio inserisce il testo digitato.' : 'Nessun risultato.';
+        list.appendChild(mk('li', 'fb-empty', typed ? none : emptyText));
         return;
       }
       shown.forEach((it, i) => {
-        const li = mk('li', i === active ? 'fb-active' : '', it);
+        const li = mk('li', i === active ? 'fb-active' : '');
+        paint(li, it);
         li.addEventListener('mousedown', (e) => {
           e.preventDefault();
           pick(it);
@@ -446,11 +475,59 @@ export function createFormatBar(container, { getView, getImages, getIndex, onZot
         render();
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        const v = shown.length ? shown[active] : input.value.trim();
+        const typed = input.value.trim();
+        const v = shown.length ? shown[active] : allowTyped(typed) && typed;
         if (v) pick(v);
       }
     });
     render();
+  }
+
+  function paintCite(li, it) {
+    if (it.doi) {
+      li.classList.add('fb-add');
+      li.textContent = `Aggiungi dal DOI ${it.doi}`;
+      li.title = it.doi;
+      return;
+    }
+    const by = citeByline(it);
+    const top = mk('div');
+    if (by) top.appendChild(mk('span', 'fb-by', by));
+    top.appendChild(mk('span', 'fb-key', it.key));
+    li.appendChild(top);
+    if (it.title) {
+      const bottom = mk('div');
+      bottom.appendChild(mk('span', 'fb-title', it.title));
+      li.appendChild(bottom);
+    }
+    li.title = [it.key, by, it.title].filter(Boolean).join('\n');
+  }
+
+  function citePicker(el, anchor) {
+    const withDoi = typeof onAddDoi === 'function';
+    const cites = citesOf(idx());
+    el.classList.add('fb-cite');
+    // L'elenco non scende sotto il bordo della finestra: 52 = campo, margini e bordi.
+    const room = window.innerHeight - anchor.getBoundingClientRect().bottom - 52;
+    el.style.setProperty('--fb-room', `${Math.floor(room)}px`);
+    picker(
+      el,
+      cites,
+      withDoi ? 'Autore, titolo, chiave o DOI…' : 'Autore, titolo o chiave…',
+      withDoi ? 'Nessuna citazione nel progetto. Incolla un DOI per aggiungerne una.' : 'Nessuna citazione nel progetto.',
+      (it) => {
+        if (it.doi) {
+          done(view());
+          onAddDoi(it.doi);
+        } else insertRef('cite', it.key ?? it);
+      },
+      {
+        find: (q) => citeRows(cites, q, withDoi),
+        paint: paintCite,
+        // Più parole sono una ricerca, non una chiave (ma «uno, due» sono due chiavi).
+        allowTyped: (q) => !/[^\s,]\s+[^\s,]/.test(q),
+      },
+    );
   }
 
   function figureForm(el) {
@@ -641,7 +718,7 @@ export function createFormatBar(container, { getView, getImages, getIndex, onZot
     def('cite', {
       title: 'Citazione (\\cite)',
       text: '❝',
-      popover: (el) => picker(el, idx().citeKeys || [], 'Filtra le chiavi…', 'Nessuna chiave bibliografica.', (v) => insertRef('cite', v)),
+      popover: citePicker,
     }),
   ];
   if (typeof onZoteroCite === 'function') {

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   slugify, wrapText, tableSnippet, figureSnippet, renderSnippet, listText,
-  changeSectionLine, toggleCommentText, filterItems,
+  changeSectionLine, toggleCommentText, filterItems, citeRows,
 } from '../src/renderer/formatbar.js';
 
 test('slugify', () => {
@@ -87,4 +87,15 @@ test('filterItems', () => {
   assert.deepEqual(filterItems(items, 'FIG'), ['fig:uno', 'eq:fig']);
   assert.deepEqual(filterItems(items, ''), items);
   assert.deepEqual(filterItems(items, 'zzz'), []);
+});
+
+test('citeRows: la riga «Aggiungi dal DOI» sta davanti, solo se chi integra la gestisce', () => {
+  const cites = [
+    { key: 'rossi2020', authors: 'Rossi', year: '2020', title: 'Città' },
+    { key: 'verdi1999', authors: 'Verdi', year: '1999', title: 'Opere' },
+  ];
+  assert.deepEqual(citeRows(cites, 'citta', true), [cites[0]]);
+  assert.deepEqual(citeRows(cites, '', true), cites);
+  assert.deepEqual(citeRows(cites, 'https://doi.org/10.1038/171737a0', true), [{ doi: '10.1038/171737a0' }]);
+  assert.deepEqual(citeRows(cites, '10.1038/171737a0', false), []);
 });
