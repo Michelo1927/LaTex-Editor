@@ -79,7 +79,7 @@ Altri comandi:
   proprie misure dei pannelli.
 - **Cronologia delle versioni** (🕘, Ctrl+H): versioni automatiche mentre lavori e dopo ogni
   compilazione riuscita, versioni con etichetta, confronto riga per riga, ripristino di un
-  file o di tutto il progetto.
+  file o di tutto il progetto (i file aggiunti dopo restano, e un avviso li elenca).
 - **Zotero** (con il plugin Better BibTeX): *Strumenti → Zotero* o pulsante *Zotero* nella
   barra, per scegliere le citazioni e aggiungere le voci al `.bib`.
 - **Progetti**: esporta/importa ZIP; dalla schermata iniziale (⋯) rinomina, duplica, rimuovi
