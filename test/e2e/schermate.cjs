@@ -427,6 +427,18 @@ module.exports = [
       await dialogo('shortcuts')();
       await f.scatta('scorciatoie');
       await chiudi();
+      await f.neiDueTemi('scarica-pdf', dialogo('export-pdf'), chiudi);
+      const scriviPagine = (t) => H.js(`(() => { const i = document.getElementById('pages-list'); i.focus(); i.value = '${t}'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      for (const [cosa, t] of [['alcune', '1-2, 4-'], ['una', '3'], ['nessuna', '']]) {
+        await dialogo('export-pdf')();
+        await scriviPagine(t);
+        await f.scatta('scarica-pagine-' + cosa);
+        await chiudi();
+      }
+      await f.neiDueTemi('scarica-pagine-sbagliate', async () => {
+        await dialogo('export-pdf')();
+        await H.js(`(() => { const i = document.getElementById('pages-list'); i.focus(); i.value = '1-3, 99'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      }, chiudi);
     }
     await f.finestra('portatile');
     await f.neiDueTemi('parole', dialogo('word-count'), chiudi);

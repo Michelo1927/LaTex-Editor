@@ -64,17 +64,33 @@ function pdfConImmagini() {
   ], [600, 800]);
 }
 
+/** PDF di n pagine: su ognuna «testo, pagina k». */
+function pdfPagine(testo, n) {
+  const corpo = (k) => flussoPdf('', `BT /F1 24 Tf 40 700 Td (${testo}, pagina ${k}) Tj ET`);
+  const pagina = (contenuto) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ${contenuto} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`;
+  const numeri = Array.from({ length: n }, (_, i) => i);
+  return scriviPdf([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    `<< /Type /Pages /Kids [${numeri.map((i) => `${4 + 2 * i} 0 R`).join(' ')}] /Count ${n} >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ...numeri.flatMap((i) => [pagina(5 + 2 * i), corpo(i + 1)]),
+  ]);
+}
+
 const flussoPdf = (diz, dati) => `<< ${diz} /Length ${Buffer.byteLength(dati, 'latin1')} >>\nstream\n${dati}\nendstream`;
 
 function componiPdf(flusso, risorse, altri = [], [w, h] = [595, 842]) {
-  const oggetti = [
+  return scriviPdf([
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
     `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> ${risorse} >> >>`,
     flussoPdf('', flusso),
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     ...altri,
-  ];
+  ]);
+}
+
+function scriviPdf(oggetti) {
   let pdf = '%PDF-1.4\n';
   const posizioni = oggetti.map((o, i) => {
     const p = Buffer.byteLength(pdf, 'latin1');
@@ -88,4 +104,4 @@ function componiPdf(flusso, risorse, altri = [], [w, h] = [595, 842]) {
   return Buffer.from(pdf, 'latin1');
 }
 
-module.exports = { doc, creaContesto, pdfMinimo, pdfConImmagini };
+module.exports = { doc, creaContesto, pdfMinimo, pdfConImmagini, pdfPagine };

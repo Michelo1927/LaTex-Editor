@@ -491,4 +491,295 @@ module.exports = [
       await H.attendi(`!document.getElementById('tour') && !document.getElementById('modal-backdrop').hidden`, 'impostazioni al posto del giro');
     },
   },
+  {
+    nome: 'download-pages',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc(Array(5).fill('testo').join('\\newpage ')) });
+    },
+    async esegui(H) {
+      const { dialog } = require('electron');
+      const proposti = [];
+      let salvaIn = null; // null: si annulla
+      dialog.showSaveDialog = async (_w, o) => {
+        proposti.push(path.basename(o.defaultPath));
+        return salvaIn ? { canceled: false, filePath: H.dir(salvaIn) } : { canceled: true, filePath: '' };
+      };
+      const contenuto = async (file) => {
+        const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+        const pdf = await getDocument({ data: new Uint8Array(H.byte(file)), verbosity: 0 }).promise;
+        const testi = [];
+        for (let i = 1; i <= pdf.numPages; i++) testi.push((await (await pdf.getPage(i)).getTextContent()).items.map((x) => x.str).join(''));
+        return testi.join(' | ');
+      };
+      const scegli = (v) => H.js(`document.querySelector('.pages-form input[value="${v}"]').click()`);
+      const scriviPagine = (t) => H.js(`(() => { const i = document.getElementById('pages-list'); i.value = ${JSON.stringify(t)}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      const nota = () => H.js(`document.getElementById('pages-hint').textContent`);
+      await H.pronto('P', 'testo');
+      await H.attendi(`document.getElementById('pdf-page').textContent === '1 / 5'`, 'PDF di 5 pagine');
+      await H.fuoco();
+
+      // Invio subito: tutto il PDF, identico a quello compilato.
+      salvaIn = 'tutto.pdf';
+      await H.js(`document.getElementById('pdf-download').click()`);
+      await finestra(H, 'Scarica PDF');
+      H.tasto('Return');
+      await avviso(H, 'PDF salvato in');
+      uguale(proposti.pop(), 'main.pdf', 'nome proposto per tutto il PDF');
+      uguale(await contenuto('tutto.pdf'), [1, 2, 3, 4, 5].map((n) => `P, pagina ${n}`).join(' | '), 'tutto il PDF');
+
+      // Alcune pagine: scrivere nel campo sceglie da solo «Solo alcune pagine».
+      salvaIn = 'alcune.pdf';
+      H.menu('export-pdf');
+      await finestra(H, 'Scarica PDF');
+      await scriviPagine('4-, 2');
+      uguale(await H.js(`document.querySelector('.pages-form input:checked').value`), 'some', 'scelta dopo aver scritto');
+      const conto = () => H.js(`document.getElementById('pages-count').textContent`);
+      const fogli = () => H.js(`[...document.querySelectorAll('.pp-page')].map(e => e.dataset.page).join()`);
+      uguale(await conto(), '3 pagine su 5', 'quante pagine');
+      uguale(await fogli(), '2,4,5', 'fogli nell\'anteprima');
+      // I fogli sono disegnati davvero (non bianchi) e sono quelli giusti: pagine diverse, disegni diversi.
+      const disegni = `[...document.querySelectorAll('.pp-sheet canvas')].map(c => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let s = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 128) s = (s * 31 + i) % 1000003; return s; })`;
+      await H.attendi(`${disegni}.length === 3`, 'fogli disegnati');
+      const impronte = await H.js(disegni);
+      assert.ok(impronte.every(Boolean) && new Set(impronte).size === 3, `disegni dei fogli: ${impronte}`);
+      // Con pagine sbagliate restano i fogli di prima, sbiaditi.
+      await scriviPagine('4-, 2, 9');
+      uguale(await fogli(), '2,4,5', 'fogli con un errore nel campo');
+      assert.ok(await H.js(`document.getElementById('pages-preview').classList.contains('stale')`), 'anteprima sbiadita con un errore');
+      uguale(await H.js(`[...document.querySelectorAll('.pp-remove')].filter(b => b.checkVisibility()).length`), 0, '✕ con un errore nel campo');
+      // La ✕ toglie un foglio e riscrive il campo, anche partendo da tutte le pagine.
+      await scegli('all');
+      uguale(await fogli(), '1,2,3,4,5', 'fogli con tutte le pagine');
+      for (const n of [1, 3]) await H.js(`document.querySelector('.pp-page[data-page="${n}"] .pp-remove').click()`);
+      uguale(await H.js(`document.getElementById('pages-list').value`), '2, 4-5', 'campo dopo aver tolto due fogli');
+      uguale(await fogli(), '2,4,5', 'fogli dopo averne tolti due');
+      // Più grandi e più piccole.
+      const largo = () => H.js(`document.querySelector('.pp-sheet').clientWidth`);
+      const prima = await largo();
+      await H.js(`document.querySelector('.pp-zoom button:last-child').click()`);
+      assert.ok(await largo() > prima * 1.5, 'pagine più grandi');
+      await H.js(`document.querySelector('.pp-zoom button').click()`);
+      uguale(await largo(), prima, 'pagine di nuovo più piccole');
+      // Se intanto finisce una compilazione, l'anteprima e il conto seguono il PDF nuovo.
+      const n = H.compilazioni.length;
+      H.scrivifile('P/main.tex', doc(Array(6).fill('testo').join('\\newpage ')));
+      H.menu('compile');
+      await H.aspetta(() => H.compilazioni[n]?.finita, 5000);
+      await H.attendi(`document.getElementById('pages-count').textContent === '3 pagine su 6'`, 'conto con il PDF nuovo');
+      uguale(await fogli(), '2,4,5', 'fogli con il PDF nuovo');
+      await H.attendi(`${disegni}.length === 3`, 'fogli ridisegnati');
+      H.scrivifile('P/main.tex', doc(Array(5).fill('testo').join('\\newpage ')));
+      H.menu('compile');
+      await H.attendi(`document.getElementById('pages-count').textContent === '3 pagine su 5'`, 'conto con il PDF di prima');
+      // Il comando ripetuto con la finestra aperta non la ricomincia da capo.
+      H.menu('export-pdf');
+      await H.sleep(150);
+      uguale(await H.js(`document.getElementById('pages-list').value`), '2, 4-5', 'pagine scritte dopo un secondo Ctrl+E');
+      await premi(H, 'Scarica…');
+      await avviso(H, 'Pagine 2, 4-5 salvate in');
+      uguale(proposti.pop(), 'main (pagine 2, 4-5).pdf', 'nome proposto per alcune pagine');
+      uguale(await contenuto('alcune.pdf'), 'P, pagina 2 | P, pagina 4 | P, pagina 5', 'pagine scelte');
+
+      // Pagine sbagliate: la finestra resta aperta e dice perché.
+      H.menu('export-pdf');
+      await finestra(H, 'Scarica PDF');
+      await scegli('some');
+      await premi(H, 'Scarica…');
+      assert.match(await nota(), /Scrivi quali pagine/);
+      await scriviPagine('3-9');
+      H.tasto('Return');
+      await H.sleep(150);
+      assert.match(await nota(), /La pagina 9 non c'è: il PDF va da 1 a 5/);
+      assert.ok(await H.js(`!document.getElementById('modal-backdrop').hidden`), 'con pagine sbagliate la finestra resta aperta');
+      uguale(proposti.length, 0, 'finestre di salvataggio aperte con pagine sbagliate');
+      await premi(H, 'Annulla');
+      await chiusa(H);
+      uguale(proposti.length, 0, 'finestre di salvataggio aperte dopo Annulla');
+
+      // Solo la pagina che si sta guardando.
+      salvaIn = 'una.pdf';
+      await H.js(`document.querySelectorAll('.pdf-page')[2].scrollIntoView()`);
+      await H.attendi(`document.getElementById('pdf-page').textContent === '3 / 5'`, 'terza pagina in vista');
+      H.menu('export-pdf');
+      await finestra(H, 'Scarica PDF');
+      await scegli('current');
+      await premi(H, 'Scarica…');
+      await avviso(H, 'Pagina 3 salvata in');
+      uguale(proposti.pop(), 'main (pagina 3).pdf', 'nome proposto per una pagina');
+      uguale(await contenuto('una.pdf'), 'P, pagina 3', 'pagina in vista');
+      uguale(await H.js(`document.getElementById('pdf-page').textContent`), '3 / 5', 'il PDF mostrato non cambia');
+
+      // Un clic del mouse sulla scritta «Solo alcune pagine» porta nel campo.
+      H.menu('export-pdf');
+      await finestra(H, 'Scarica PDF');
+      const p = await H.js(`(() => { const r = document.querySelector('.pages-form input[value="some"] + span').getBoundingClientRect(); return { x: Math.round(r.left + 20), y: Math.round(r.top + r.height / 2) }; })()`);
+      for (const type of ['mouseDown', 'mouseUp']) H.win().webContents.sendInputEvent({ type, ...p, button: 'left', clickCount: 1 });
+      await H.attendi(`document.activeElement.id === 'pages-list'`, 'cursore nel campo delle pagine');
+      await premi(H, 'Annulla');
+
+      // Con il PDF nascosto non c'è una pagina che si sta guardando.
+      await H.js(`document.querySelector('#layout-seg [data-layout="editor"]').click()`);
+      H.menu('export-pdf');
+      await finestra(H, 'Scarica PDF');
+      uguale(await H.js(`[...document.querySelectorAll('.pages-form input[type="radio"]')].map(r => r.value).join()`), 'all,some', 'scelte con il PDF nascosto');
+    },
+  },
+  {
+    nome: 'dialog-tab',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc(Array(5).fill('testo').join('\\newpage ')) });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'testo');
+      await H.attendi(`document.getElementById('pdf-page').textContent === '1 / 5'`, 'PDF di 5 pagine');
+      await H.fuoco();
+      const prima = await H.testo();
+      const tab = async (indietro) => {
+        for (const type of ['keyDown', 'keyUp']) H.win().webContents.sendInputEvent({ type, keyCode: 'Tab', modifiers: indietro ? ['shift'] : [] });
+        await H.sleep(60);
+        return H.js(`(() => { const e = document.activeElement;
+          return !e.closest('#modal-backdrop') ? 'FUORI: ' + (e.id || e.className || e.tagName) : e.value || e.id || e.textContent; })()`);
+      };
+      const giro = async (n, indietro) => { const visti = []; for (let i = 0; i < n; i++) visti.push(await tab(indietro)); return visti.join(' > '); };
+      const nellEditor = () => H.js(`!!document.activeElement.closest('.cm-content')`);
+      const daEditor = async (azione, titolo) => {
+        await H.js(`document.querySelector('.cm-content').focus()`);
+        H.menu(azione);
+        await finestra(H, titolo);
+      };
+
+      // Scelte, campo e pulsanti: Tab fa il giro nei due versi.
+      await daEditor('export-pdf', 'Scarica PDF');
+      await H.js(`document.querySelector('.pp-scroll').id = 'ANTEPRIMA'; document.querySelectorAll('.pp-zoom button').forEach((b, i) => { b.id = i ? 'pp-grandi' : 'pp-piccole'; })`);
+      uguale(await giro(5), 'pages-list > Annulla > Scarica… > ANTEPRIMA > pp-piccole', 'giro con Tab');
+      uguale(await giro(3), 'pp-grandi > all > pages-list', 'giro con Tab, seconda parte');
+      uguale(await giro(6, true), 'all > pp-grandi > pp-piccole > ANTEPRIMA > Scarica… > Annulla', 'giro con Maiusc+Tab');
+      H.tasto('Return'); // su Annulla
+      await chiusa(H);
+      await H.sleep(150);
+      assert.ok(await nellEditor(), 'chiusa la finestra si torna nell\'editor');
+
+      // Finestra che non prende il fuoco da sola: Tab parte dall'editor, entra e non cambia il testo.
+      await daEditor('shortcuts', 'Scorciatoie');
+      const visti = await giro(4);
+      assert.ok(!visti.includes('FUORI') && visti.includes('OK'), `giro nelle scorciatoie: ${visti}`);
+      H.tasto('Escape');
+      await chiusa(H);
+      assert.ok(await nellEditor(), 'chiuse le scorciatoie si torna nell\'editor');
+
+      // Finestra piena di comandi.
+      await daEditor('settings', 'Impostazioni');
+      const tanti = await giro(24);
+      assert.ok(!tanti.includes('FUORI'), `giro nelle impostazioni: ${tanti}`);
+      H.tasto('Escape');
+      await chiusa(H);
+      uguale(await H.testo(), prima, 'testo dell\'editor dopo tutti i Tab');
+    },
+  },
+  {
+    nome: 'dialog-typing',
+    prepara(H) {
+      unProgetto(H, { 'main.tex': doc('testo') });
+    },
+    async esegui(H) {
+      await H.pronto('P', 'testo');
+      await H.fuoco();
+      const wc = H.win().webContents;
+      const batti = async (testo) => {
+        for (const c of testo) {
+          wc.sendInputEvent({ type: 'keyDown', keyCode: c === ' ' ? 'Space' : c });
+          wc.sendInputEvent({ type: 'char', keyCode: c });
+          wc.sendInputEvent({ type: 'keyUp', keyCode: c === ' ' ? 'Space' : c });
+        }
+        await H.sleep(120);
+      };
+      const aperta = () => H.js(`!document.getElementById('modal-backdrop').hidden`);
+      await H.js(`document.querySelector('.cm-content').focus()`);
+      await batti('prima');
+      const prima = await H.testo();
+      assert.ok(prima.includes('prima'), 'i tasti arrivano all\'editor');
+
+      // Lettere, spazi, cancellazione e «Annulla» del menu non toccano il documento dietro né chiudono la finestra.
+      const intatto = async (cosa) => {
+        await batti('zq z');
+        H.tasto('Backspace');
+        wc.undo();
+        await H.sleep(150);
+        uguale(await H.testo(), prima, `testo dietro la finestra: ${cosa}`);
+        assert.ok(await aperta(), `la finestra resta aperta: ${cosa}`);
+      };
+      for (const [azione, titolo] of [['shortcuts', 'Scorciatoie'], ['settings', 'Impostazioni'], ['word-count', 'parole']]) {
+        H.menu(azione);
+        await finestra(H, titolo);
+        await intatto(titolo);
+        // Dopo un clic sul velo il fuoco non è più di nessuno.
+        for (const type of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type, x: 8, y: 300, button: 'left', clickCount: 1 });
+        await intatto(titolo + ', dopo un clic sul velo');
+        H.tasto('Escape');
+        await chiusa(H);
+        assert.ok(await H.js(`!!document.activeElement.closest('.cm-content')`), `chiusa «${titolo}» si torna nell'editor`);
+      }
+
+      // Con del testo selezionato: taglia e incolla (eventi finti, per non toccare gli appunti veri), anche se
+      // il fuoco torna all'editor perché finisce un'operazione partita prima.
+      await H.js(`document.querySelector('.cm-content').focus()`);
+      for (let i = 0; i < 3; i++) wc.sendInputEvent({ type: 'keyDown', keyCode: 'Left', modifiers: ['shift'] });
+      await H.sleep(120);
+      H.menu('settings');
+      await finestra(H, 'Impostazioni');
+      const appunti = (tipo) => H.js(`(() => { const dt = new DataTransfer(); dt.setData('text/plain', 'INCOLLATO');
+        document.querySelector('.cm-content').dispatchEvent(new ClipboardEvent('${tipo}', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);
+      for (const tipo of ['cut', 'paste']) {
+        await appunti(tipo);
+        uguale(await H.testo(), prima, `testo dietro la finestra: ${tipo}`);
+      }
+      await H.js(`document.querySelector('.cm-content').focus()`);
+      for (const tasto of ['Backspace', 'Delete', 'Ctrl+Z']) {
+        if (tasto === 'Ctrl+Z') wc.sendInputEvent({ type: 'keyDown', keyCode: 'Z', modifiers: ['control'] });
+        else H.tasto(tasto);
+        await H.sleep(120);
+        uguale(await H.testo(), prima, `testo dietro la finestra, con il fuoco nell'editor: ${tasto}`);
+      }
+      H.tasto('Escape');
+      await chiusa(H);
+      await H.js(`document.querySelector('.cm-content').focus()`);
+      H.tasto('Right'); // toglie la selezione e torna alla fine della parola
+
+      // Una finestra che si apre durante una rinomina nell'albero non conferma il nome a metà.
+      await H.js(`(() => { document.querySelector('.tree-item[data-path="main.tex"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 50, clientY: 100 }));
+        [...document.querySelectorAll('#context-menu button')].find(b => b.textContent === 'Rinomina').click(); })()`);
+      await H.js(`document.querySelector('.tree-rename').value = 'me'`);
+      H.menu('settings');
+      await finestra(H, 'Impostazioni');
+      await H.sleep(300);
+      assert.ok(H.esiste('P', 'main.tex') && !H.esiste('P', 'me'), 'il file ha ancora il suo nome');
+      H.tasto('Escape');
+      await chiusa(H);
+      await H.js(`document.querySelector('.cm-content').focus()`);
+
+      // La finestra di avanzamento, che non ha pulsanti.
+      const tectonic = require(path.join(H.appDir, 'src', 'main', 'tectonic.js'));
+      let finisci;
+      tectonic.findTectonic = async () => null;
+      tectonic.downloadTectonic = () => new Promise((_ok, no) => { finisci = () => no(new Error('niente rete')); });
+      H.menu('compile');
+      await finestra(H, 'Tectonic');
+      const conferma = await H.js(`[...document.querySelectorAll('.modal-buttons button')].map(b => b.textContent).join()`);
+      assert.match(conferma, /Scarica Tectonic/);
+      await intatto('Tectonic mancante');
+      await premi(H, 'Scarica Tectonic');
+      await finestra(H, 'Download di Tectonic');
+      await intatto('avanzamento');
+      H.tasto('Tab');
+      await intatto('avanzamento, dopo Tab');
+      finisci();
+      await finestra(H, 'Download non riuscito');
+      H.tasto('Return');
+      await chiusa(H);
+
+      await H.sleep(100);
+      await batti('dopo');
+      uguale(await H.testo(), prima.replace('prima', 'primadopo'), 'si riprende a scrivere da dove si era');
+    },
+  },
 ];

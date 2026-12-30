@@ -19,6 +19,8 @@ import { explainDiagnostic } from './errorhelp.js';
 import { symbolAt, findDefinition, renameSymbolEdits, renameFileEdits, validName } from './refactor.js';
 import { playLetterDust } from './letterdust.js';
 import { openTour, showExample, tourSteps } from './tour.js';
+import { parsePages, formatPages } from './pagerange.js';
+import { PagesPreview } from './pagespreview.js';
 
 const api = window.api;
 const $ = (id) => document.getElementById(id);
@@ -52,6 +54,7 @@ const state = {
 let editor;
 let tree;
 let pdf;
+let onPdfStatus = null; // avvisa la finestra «Scarica PDF» quando cambia il PDF
 let stopDust = () => {}; // conclude subito l'animazione del primo PDF
 let dustTurn = 0;
 let saveTimer = null;
@@ -73,12 +76,73 @@ function setStatus(msg, cls = '') {
   el.className = cls;
 }
 
-/** Finestra modale generica. Restituisce il valore del pulsante premuto (o del campo di testo). */
-function modal({ title, body = '', html = false, wide = false, input = null, buttons = [{ label: 'OK', value: true, primary: true }] }) {
+let focusBefore = null; // cosa aveva il fuoco prima della finestra di dialogo
+
+/** Mostra la finestra di dialogo e le dà il fuoco: quello che si scrive non deve finire nel documento dietro. */
+function showDialog() {
+  const bd = $('modal-backdrop');
+  const body = $('modal-body');
+  tree?.cancelRename(); // perdendo il fuoco confermerebbe un nome scritto a metà
+  if (bd.hidden) focusBefore = document.activeElement;
+  bd.hidden = false;
+  body.scrollTop = 0; // resterebbe lo scorrimento della finestra di prima
+  // Al testo e non a un pulsante: uno spazio battuto mentre la finestra compare la confermerebbe.
+  body.tabIndex = -1;
+  body.focus({ preventScroll: true });
+}
+
+function hideDialog() {
+  const bd = $('modal-backdrop');
+  const active = document.activeElement;
+  const back = bd.contains(active) || active === document.body; // body: si è cliccato sul velo
+  bd.hidden = true;
+  if (back) focusBefore?.focus({ preventScroll: true }); // si riprende a scrivere da dov'eri
+  focusBefore = null;
+}
+
+// «Annulla», «Taglia» e «Incolla» dei menu arrivano all'editor anche quando il fuoco è altrove, e il fuoco può
+// tornargli se finisce un'operazione partita prima. I tasti si fermano senza annullarli: Invio ed Esc servono alla finestra.
+for (const type of ['beforeinput', 'cut', 'paste', 'keydown']) {
+  document.addEventListener(type, (e) => {
+    const bd = $('modal-backdrop');
+    if (bd.hidden || bd.contains(e.target)) return;
+    if (type !== 'keydown') e.preventDefault();
+    e.stopPropagation();
+  }, true);
+}
+
+/** Con una finestra di dialogo aperta Tab gira tra i suoi comandi, senza arrivare all'app che sta dietro. */
+function keepTabInDialog(e) {
+  const bd = $('modal-backdrop');
+  if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey || bd.hidden) return;
+  const controls = 'a[href], button, input, select, textarea, .pp-scroll';
+  const body = $('modal-body');
+  const stops = [...bd.querySelectorAll(controls)]
+    .filter((el) => !el.disabled && el.tabIndex >= 0 && el.checkVisibility() && !(el.type === 'radio' && !el.checked)); // delle scelte conta quella attiva
+  // Un testo lungo senza comandi (le scorciatoie) si scorre con le frecce: anche lui riceve Tab.
+  const scrolls = body.scrollHeight > body.clientHeight && !body.querySelector(controls);
+  if (scrolls) stops.unshift(body);
+  body.tabIndex = scrolls ? 0 : -1;
+  const at = stops.indexOf(document.activeElement);
+  const edge = e.shiftKey ? at <= 0 : at === stops.length - 1;
+  if (bd.contains(document.activeElement) && !edge) return; // in mezzo ci pensa il browser
+  e.preventDefault();
+  e.stopPropagation();
+  stops.at(e.shiftKey ? -1 : 0)?.focus();
+}
+document.addEventListener('keydown', keepTabInDialog, true);
+
+/**
+ * Finestra modale generica. Restituisce il valore del pulsante premuto (o del campo di testo).
+ * preview: finestra grande con un'anteprima a sinistra (.pages-preview nel contenuto).
+ * check: chiamata quando si conferma; se dà false la finestra resta aperta.
+ */
+function modal({ title, body = '', html = false, wide = false, preview = false, input = null, check = null, buttons = [{ label: 'OK', value: true, primary: true }] }) {
   return new Promise((resolve) => {
     const bd = $('modal-backdrop');
     $('modal-title').textContent = title;
     bd.querySelector('.modal').classList.toggle('wide', wide);
+    bd.querySelector('.modal').classList.toggle('with-preview', preview);
     if (html) $('modal-body').innerHTML = body;
     else $('modal-body').textContent = body;
     const inp = $('modal-input');
@@ -87,7 +151,7 @@ function modal({ title, body = '', html = false, wide = false, input = null, but
     const btns = $('modal-buttons');
     btns.replaceChildren();
     const close = (val) => {
-      bd.hidden = true;
+      hideDialog();
       document.removeEventListener('keydown', onKey, true);
       resolve(val);
     };
@@ -97,6 +161,7 @@ function modal({ title, body = '', html = false, wide = false, input = null, but
       // Su un pulsante della finestra Invio preme quel pulsante (es. Annulla), non quello principale.
       if (e.key === 'Enter' && primary && !(e.target.closest?.('button') && bd.contains(e.target))) {
         e.preventDefault();
+        if (check && !check()) return;
         close(input != null ? (primary.value === true ? inp.value.trim() : primary.value) : primary.value);
       }
     };
@@ -105,11 +170,13 @@ function modal({ title, body = '', html = false, wide = false, input = null, but
       el.textContent = b.label;
       if (b.primary) el.className = 'primary';
       if (b.danger) el.className = 'danger';
-      el.onclick = () => close(input != null && b.value === true ? inp.value.trim() : b.value);
+      el.onclick = () => {
+        if (b.primary && check && !check()) return;
+        close(input != null && b.value === true ? inp.value.trim() : b.value);
+      };
       btns.appendChild(el);
     }
-    bd.hidden = false;
-    $('modal-body').scrollTop = 0; // resterebbe lo scorrimento della finestra di prima
+    showDialog();
     document.addEventListener('keydown', onKey, true);
     if (input != null) {
       inp.value = input.value || '';
@@ -123,7 +190,7 @@ function modal({ title, body = '', html = false, wide = false, input = null, but
 }
 
 function progressModal(title, body) {
-  const bd = $('modal-backdrop');
+  document.querySelector('#modal-backdrop .modal').classList.remove('with-preview');
   $('modal-title').textContent = title;
   $('modal-body').textContent = body;
   $('modal-input').hidden = true;
@@ -131,7 +198,7 @@ function progressModal(title, body) {
   const prog = $('modal-progress');
   prog.hidden = false;
   prog.classList.add('indeterminate');
-  bd.hidden = false;
+  showDialog();
   return {
     update(frac, text) {
       if (text) $('modal-body').textContent = text;
@@ -142,7 +209,7 @@ function progressModal(title, body) {
       }
     },
     close() {
-      bd.hidden = true;
+      hideDialog();
       prog.hidden = true;
       prog.querySelector('.bar').style.width = '0';
     },
@@ -288,6 +355,7 @@ function createPdfViewer() {
   pdf.onStatus(({ page, pageCount, scale }) => {
     $('pdf-scale').textContent = pageCount ? Math.round(scale * 100) + '%' : '';
     $('pdf-page').textContent = pageCount ? `${page} / ${pageCount}` : '';
+    onPdfStatus?.();
   });
   pdf.onDoubleClick(syncInverse);
   pdf.onExternalLink?.((url) => api.openExternal(url));
@@ -2282,10 +2350,97 @@ function startTour({ ask = false } = {}) {
 }
 
 // ================================================================= comandi
+/** Chiede quali pagine scaricare: elenco di numeri, 'all' per tutto il PDF, null se si annulla. */
+async function askPages() {
+  const current = $('pdf-container').clientHeight ? pdf.currentPage : 0; // con il PDF nascosto non se ne guarda nessuna
+  const p = modal({
+    title: 'Scarica PDF', html: true, preview: true,
+    body: `
+  <div id="pages-preview" class="pages-preview"></div>
+  <div class="pages-form" role="radiogroup" aria-labelledby="modal-title">
+    <div id="pages-count" class="pages-count" aria-live="polite"></div>
+    <label><input type="radio" name="pages" value="all" checked /> <span>Tutte le pagine</span></label>
+    ${current ? `<label><input type="radio" name="pages" value="current" /> <span>Solo la pagina ${current}, quella che stai guardando</span></label>` : ''}
+    <label><input type="radio" name="pages" value="some" /> <span>Solo alcune pagine</span></label>
+    <input id="pages-list" type="text" placeholder="Per esempio ${pdf.pageCount > 4 ? '1-3, 5' : pdf.pageCount}" aria-label="Pagine da scaricare" aria-describedby="pages-hint" spellcheck="false" autocomplete="off" />
+    <div id="pages-hint" class="pages-hint" aria-live="polite"></div>
+  </div>`,
+    buttons: [{ label: 'Annulla', value: false }, { label: 'Scarica…', value: true, primary: true }],
+    check: () => {
+      const { error } = choice();
+      if (error) { update(true); list.focus(); }
+      return !error;
+    },
+  });
+  const list = $('pages-list');
+  const radio = (value) => document.querySelector(`.pages-form input[value="${value}"]`);
+  const everyPage = () => Array.from({ length: pdf.pageCount }, (_, i) => i + 1);
+  // Il numero di pagine si rilegge ogni volta: con la finestra aperta può finire una compilazione.
+  const choice = () => (radio('all').checked ? { pages: everyPage() }
+    : parsePages(radio('current')?.checked ? current : list.value, pdf.pageCount));
+  const preview = new PagesPreview($('pages-preview'), {
+    getPdf: () => pdf,
+    onRemove: (n) => {
+      list.value = formatPages(shown.filter((x) => x !== n));
+      radio('some').checked = true;
+      update();
+    },
+  });
+  let shown = [];
+  const update = (strict = false) => {
+    const { pages, error } = choice();
+    const blank = radio('some').checked && !list.value.trim();
+    const wrong = !!error && (strict || !blank);
+    // Con un errore restano le pagine di prima, sbiadite: mentre si scrive l'anteprima non va e viene.
+    if (pages || blank) {
+      shown = pages || [];
+      preview.show(shown, 'Scrivi quali pagine vuoi: compaiono qui.');
+    }
+    preview.setStale(wrong);
+    $('pages-count').textContent = error ? (blank ? 'Nessuna pagina' : 'Pagine da correggere')
+      : `${pages.length === 1 ? '1 pagina' : pages.length + ' pagine'}${pages.length < pdf.pageCount ? ' su ' + pdf.pageCount : ''}`;
+    $('pages-hint').textContent = wrong ? error
+      : 'Conta dalla prima pagina del PDF: i numeri stampati sui fogli possono essere diversi. «2-» vuol dire dalla 2 alla fine.';
+    $('pages-hint').classList.toggle('err', wrong);
+    list.setAttribute('aria-invalid', String(wrong));
+  };
+  for (const r of document.querySelectorAll('.pages-form input[type="radio"]')) r.onchange = () => update();
+  radio('some').onclick = (e) => { if (e.detail) list.focus(); }; // con le frecce si resta sulle scelte
+  list.onclick = list.oninput = () => { radio('some').checked = true; update(); };
+  let version = pdf.version;
+  onPdfStatus = () => {
+    if (pdf.version === version || !pdf.pageCount) return;
+    version = pdf.version;
+    preview.reset();
+    shown = [];
+    update();
+  };
+  update();
+  radio('all').focus();
+  const ok = await p;
+  onPdfStatus = null;
+  preview.destroy();
+  const { pages } = choice();
+  if (!ok || !pages) return null;
+  return pages.length === pdf.pageCount ? 'all' : pages;
+}
+
 async function exportPdf() {
+  if (!$('modal-backdrop').hidden) return;
+  const project = state.project;
   try {
-    const p = await api.pdf.export();
-    if (p) toast('PDF salvato in ' + p, 'ok', 6000);
+    const pages = state.hasPdf && pdf.pageCount > 1 ? await askPages() : 'all';
+    if (!pages || state.project !== project) return;
+    if (pages === 'all') {
+      const p = await api.pdf.export();
+      if (p) toast('PDF salvato in ' + p, 'ok', 6000);
+      return;
+    }
+    const data = await pdf.extractPages(pages);
+    if (state.project !== project) return;
+    const label = formatPages(pages);
+    const p = await api.pdf.export({ data, pages: label });
+    if (p) toast(`${pages.length === 1 ? 'Pagina ' + label + ' salvata' : 'Pagine ' + label + ' salvate'} in ${p}`, 'ok', 6000);
   } catch (e) {
     toast(errMsg(e), 'error');
   }

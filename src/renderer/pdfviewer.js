@@ -382,6 +382,41 @@ export class PdfViewer {
     this.goToPage(i + 1);
   }
 
+  /** Cambia ogni volta che si carica un altro documento. */
+  get version() {
+    return this._swap;
+  }
+
+  /** Misure della pagina n (da 1) in punti. */
+  pageSize(n) {
+    return this._base[n - 1];
+  }
+
+  /** Disegna la pagina n in un canvas largo width px dello schermo; restituisce { promise, cancel() }. */
+  renderPage(n, canvas, width) {
+    const { w, h } = this._base[n - 1];
+    let ratio = Math.max(2, window.devicePixelRatio || 1); // da piccolo il testo si legge meglio così
+    const px = width * ratio * (width * ratio * h / w);
+    if (px > MAX_CANVAS_PIXELS) ratio *= Math.sqrt(MAX_CANVAS_PIXELS / px);
+    const viewport = this._proxies[n - 1].getViewport({ scale: width * ratio / w });
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
+    return this._proxies[n - 1].render({ canvas, viewport });
+  }
+
+  /** PDF nuovo con le sole pagine date (da 1); i link verso le pagine escluse spariscono. */
+  async extractPages(pages) {
+    const doc = this._doc;
+    try {
+      const data = await doc.extractPages([{ document: null, includePages: pages.map((n) => n - 1) }]);
+      if (data?.length) return data;
+    } catch (err) {
+      console.error(err);
+      if (doc !== this._doc) throw new Error('Intanto il PDF è cambiato: riprova a scaricare le pagine.');
+    }
+    throw new Error('Non riesco a estrarre queste pagine dal PDF.');
+  }
+
   goToPage(n) {
     if (!this._pages.length) return;
     const i = Math.min(this._pages.length, Math.max(1, Math.round(n))) - 1;

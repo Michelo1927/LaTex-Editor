@@ -8,7 +8,7 @@ const { app, BrowserWindow, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const scenari = [...require('./scenarios.cjs'), ...require('./documenti.cjs'), ...require('./schermate.cjs')];
-const { creaContesto, pdfMinimo, pdfConImmagini } = require('./util.cjs');
+const { creaContesto, pdfMinimo, pdfConImmagini, pdfPagine } = require('./util.cjs');
 
 const APP = process.env.E2E_APP;
 const WORK = process.env.E2E_WORK;
@@ -91,7 +91,9 @@ tectonic.compile = ({ projectDir, mainFile, outDir, onOutput, onPartial }) => {
         const out = path.resolve(projectDir, outDir);
         fs.mkdirSync(out, { recursive: true });
         const pdfPath = path.join(out, path.basename(mainFile, path.extname(mainFile)) + '.pdf');
-        fs.writeFileSync(pdfPath, sorgente.includes('\\includegraphics') ? pdfConImmagini() : pdfMinimo(voce.progetto));
+        const pagine = sorgente.split('\\newpage').length;
+        fs.writeFileSync(pdfPath, sorgente.includes('\\includegraphics') ? pdfConImmagini()
+          : pagine > 1 ? pdfPagine(voce.progetto, pagine) : pdfMinimo(voce.progetto));
         if (onOutput) onOutput('note: compilazione finta completata\n');
         const avvisi = path.join(projectDir, 'avvisi-finti.txt'); // stderr scelto dallo scenario
         const dati = { ok: true, exitCode: 0, pdfPath, stderr: fs.existsSync(avvisi) ? fs.readFileSync(avvisi, 'utf8') : '' };

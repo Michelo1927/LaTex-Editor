@@ -57,7 +57,7 @@ contextBridge.exposeInMainWorld('api', {
     forward: (q) => invoke('synctex:forward', q),
     inverse: (q) => invoke('synctex:inverse', q),
   },
-  pdf: { export: () => invoke('pdf:export') },
+  pdf: { export: (extract) => invoke('pdf:export', extract) },
   archive: {
     exportZip: () => invoke('archive:export'),
     importZip: () => invoke('archive:import'),

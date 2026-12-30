@@ -630,19 +630,25 @@ function registerIpc() {
     return rel ? { file: rel, line: r.line, column: null } : null;
   });
 
-  // esporta PDF
-  handle('pdf:export', async () => {
+  // esporta PDF: tutto (il file compilato), o solo le pagine già estratte dalla finestra { data, pages: '1-3, 5' }
+  handle('pdf:export', async (extract) => {
     const p = requireProject();
     const base = path.basename(p.mainFile || 'documento.tex', '.tex');
     const src = path.join(outDirFor(p.dir), base + '.pdf');
     if (!fs.existsSync(src)) throw new Error('Nessun PDF compilato da esportare');
+    let name = base;
+    if (extract) {
+      const pages = String(extract.pages);
+      name += !/^[\d, -]{1,40}$/.test(pages) ? ' (estratto)' : ` (${/^\d+$/.test(pages) ? 'pagina' : 'pagine'} ${pages})`;
+    }
     const r = await dialog.showSaveDialog(win, {
-      title: 'Esporta PDF',
-      defaultPath: path.join(p.dir, base + '.pdf'),
+      title: 'Scarica PDF',
+      defaultPath: path.join(p.dir, name + '.pdf'),
       filters: [{ name: 'PDF', extensions: ['pdf'] }],
     });
     if (r.canceled || !r.filePath) return null;
-    fs.copyFileSync(src, r.filePath);
+    if (extract) fs.writeFileSync(r.filePath, extract.data);
+    else fs.copyFileSync(src, r.filePath);
     return r.filePath;
   });
 
