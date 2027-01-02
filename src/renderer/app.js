@@ -70,6 +70,39 @@ function toast(msg, kind = 'info', ms = 4000) {
   setTimeout(() => t.remove(), ms);
 }
 
+/** Avviso di un file salvato fuori dal progetto: un clic apre la cartella con il file selezionato, la ✕ lo chiude. */
+function savedToast(msg, file) {
+  const t = document.createElement('div');
+  t.className = 'toast ok action';
+  const open = document.createElement('button');
+  open.className = 'toast-open';
+  const hint = document.createElement('span');
+  hint.className = 'toast-hint';
+  hint.textContent = 'Apri la cartella';
+  open.append(msg, hint);
+  const close = document.createElement('button');
+  close.className = 'toast-close';
+  close.textContent = '✕';
+  close.title = 'Chiudi';
+  close.setAttribute('aria-label', 'Chiudi l\'avviso');
+  t.append(open, close);
+  let timer;
+  const stop = () => clearTimeout(timer);
+  const wait = () => { stop(); timer = setTimeout(() => t.remove(), 10000); };
+  t.onmouseenter = stop; // non deve sparire mentre lo si sta per usare
+  t.onmouseleave = () => { if (!t.contains(document.activeElement)) wait(); };
+  t.addEventListener('focusin', stop);
+  t.addEventListener('focusout', (e) => { if (!t.contains(e.relatedTarget) && !t.matches(':hover')) wait(); });
+  t.onmousedown = (e) => e.preventDefault(); // il cursore resta dov'era nell'editor
+  close.onclick = () => t.remove();
+  open.onclick = () => {
+    t.remove();
+    api.showInFolder(file).catch((e) => toast(errMsg(e), 'error', 9000));
+  };
+  $('toasts').appendChild(t);
+  wait();
+}
+
 function setStatus(msg, cls = '') {
   const el = $('status-msg');
   el.textContent = msg;
@@ -84,6 +117,7 @@ function showDialog() {
   const body = $('modal-body');
   tree?.cancelRename(); // perdendo il fuoco confermerebbe un nome scritto a metà
   if (bd.hidden) focusBefore = document.activeElement;
+  document.querySelectorAll('.toast.action').forEach((t) => t.remove()); // coprirebbero i pulsanti della finestra
   bd.hidden = false;
   body.scrollTop = 0; // resterebbe lo scorrimento della finestra di prima
   // Al testo e non a un pulsante: uno spazio battuto mentre la finestra compare la confermerebbe.
@@ -2176,7 +2210,7 @@ async function exportZip() {
   await saveAll();
   try {
     const p = await api.archive.exportZip();
-    if (p) toast('Progetto esportato in ' + p, 'ok', 6000);
+    if (p) savedToast('Progetto esportato in ' + p, p);
   } catch (e) {
     toast(errMsg(e), 'error');
   }
@@ -2433,14 +2467,14 @@ async function exportPdf() {
     if (!pages || state.project !== project) return;
     if (pages === 'all') {
       const p = await api.pdf.export();
-      if (p) toast('PDF salvato in ' + p, 'ok', 6000);
+      if (p) savedToast('PDF salvato in ' + p, p);
       return;
     }
     const data = await pdf.extractPages(pages);
     if (state.project !== project) return;
     const label = formatPages(pages);
     const p = await api.pdf.export({ data, pages: label });
-    if (p) toast(`${pages.length === 1 ? 'Pagina ' + label + ' salvata' : 'Pagine ' + label + ' salvate'} in ${p}`, 'ok', 6000);
+    if (p) savedToast(`${pages.length === 1 ? 'Pagina ' + label + ' salvata' : 'Pagine ' + label + ' salvate'} in ${p}`, p);
   } catch (e) {
     toast(errMsg(e), 'error');
   }

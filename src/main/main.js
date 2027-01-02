@@ -652,6 +652,13 @@ function registerIpc() {
     return r.filePath;
   });
 
+  // mostra un file appena salvato in Esplora file; se intanto è stato spostato, apre la cartella
+  handle('shell:showInFolder', async (file) => {
+    if (fs.existsSync(file)) return shell.showItemInFolder(path.normalize(file));
+    const error = await shell.openPath(path.dirname(file));
+    if (error) throw new Error('La cartella non c\'è più: ' + path.dirname(file));
+  });
+
   // ZIP
   handle('archive:export', async () => {
     const p = requireProject();

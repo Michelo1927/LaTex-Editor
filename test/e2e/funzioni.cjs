@@ -525,6 +525,42 @@ module.exports = [
       H.tasto('Return');
       await avviso(H, 'PDF salvato in');
       uguale(proposti.pop(), 'main.pdf', 'nome proposto per tutto il PDF');
+      // Un clic sull'avviso mostra il file nella cartella; se il file non c'è più, apre la cartella.
+      const aperti = [];
+      H.shell.showItemInFolder = (f) => { aperti.push(['file', f]); };
+      H.shell.openPath = async (d) => { aperti.push(['cartella', d]); return ''; };
+      const cliccaAvviso = async (parte = '.toast-open') => {
+        await H.sleep(300); // l'avviso entra scorrendo
+        const q = await H.js(`(() => { const r = document.querySelector('${parte}').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+        for (const type of ['mouseDown', 'mouseUp']) H.win().webContents.sendInputEvent({ type, ...q, button: 'left', clickCount: 1 });
+        await H.attendi(`!document.querySelector('.toast.action')`, 'avviso chiuso dal clic');
+        if (parte === '.toast-open') await H.aspetta(() => aperti.length, 2000);
+        else await H.sleep(200);
+      };
+      const fuoco = `document.activeElement.className + '#' + document.activeElement.id`;
+      const fuocoPrima = await H.js(fuoco);
+      await cliccaAvviso();
+      uguale(JSON.stringify(aperti.pop()), JSON.stringify(['file', H.dir('tutto.pdf')]), 'file mostrato dal clic sull\'avviso');
+      uguale(await H.js(fuoco), fuocoPrima, 'fuoco dopo il clic sull\'avviso');
+      salvaIn = 'sparito.pdf';
+      H.menu('export-pdf');
+      await finestra(H, 'Scarica PDF');
+      H.tasto('Return');
+      await avviso(H, 'sparito.pdf');
+      proposti.pop();
+      require('fs').rmSync(H.dir('sparito.pdf'));
+      await cliccaAvviso();
+      uguale(JSON.stringify(aperti.pop()), JSON.stringify(['cartella', path.dirname(H.dir('sparito.pdf'))]), 'cartella aperta se il file non c\'è più');
+      // Lo stesso avviso per il progetto esportato in ZIP. La ✕ lo chiude e basta.
+      salvaIn = 'progetto.zip';
+      for (const parte of ['.toast-open', '.toast-close']) {
+        H.menu('export-zip');
+        await avviso(H, 'Progetto esportato in');
+        uguale(proposti.pop(), 'P.zip', 'nome proposto per lo ZIP');
+        await cliccaAvviso(parte);
+        uguale(JSON.stringify(aperti.splice(0)), JSON.stringify(parte === '.toast-open' ? [['file', H.dir('progetto.zip')]] : []), `cosa apre ${parte}`);
+        uguale(await H.js(fuoco), fuocoPrima, `fuoco dopo il clic su ${parte}`);
+      }
       uguale(await contenuto('tutto.pdf'), [1, 2, 3, 4, 5].map((n) => `P, pagina ${n}`).join(' | '), 'tutto il PDF');
 
       // Alcune pagine: scrivere nel campo sceglie da solo «Solo alcune pagine».
@@ -583,6 +619,7 @@ module.exports = [
       // Pagine sbagliate: la finestra resta aperta e dice perché.
       H.menu('export-pdf');
       await finestra(H, 'Scarica PDF');
+      uguale(await H.js(`document.querySelectorAll('.toast.action').length`), 0, 'avvisi cliccabili sopra una finestra di dialogo');
       await scegli('some');
       await premi(H, 'Scarica…');
       assert.match(await nota(), /Scrivi quali pagine/);

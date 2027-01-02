@@ -6,7 +6,7 @@
 // Non si vedono: barra del titolo, barra dei menu di Windows, finestre «Apri» e «Salva».
 const fs = require('fs');
 const path = require('path');
-const { nativeImage } = require('electron');
+const { dialog, nativeImage } = require('electron');
 
 // Misure della finestra intera: la minima consentita, un portatile piccolo e uno schermo grande
 // (senza la barra di Windows).
@@ -418,8 +418,21 @@ module.exports = [
     // Dall'inizio: riaprendo una finestra di dialogo resta lo scorrimento di quella di prima.
     const dialogo = (azione) => async () => { H.menu(azione); await aperto(); await scorri(0); };
     const scorri = (y) => H.js(`[...document.querySelectorAll('#modal-backdrop, #modal-backdrop *')].forEach(e => { if (/auto|scroll/.test(getComputedStyle(e).overflowY)) e.scrollTop = ${y}; })`);
+    // Avvisi di un file salvato: niente finestra «Salva» vera, un percorso corto e uno lungo.
+    const corta = H.dir('Consegna');
+    const lunga = path.join(H.dir('Università'), 'Tesi di laurea magistrale in biologia', 'Capitoli consegnati alla relatrice', 'Versione definitiva');
+    for (const d of [corta, lunga]) fs.mkdirSync(d, { recursive: true });
+    const salvato = (azione, file) => async () => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: file });
+      H.menu(azione);
+      if (azione === 'export-pdf') { await aperto(); await clic(H, '#modal-backdrop .modal-buttons .primary'); }
+      await H.attendi(`!!document.querySelector('.toast.action')`, 'avviso del file salvato');
+    };
+    const chiudiAvviso = () => clic(H, '.toast-close');
     for (const m of ['portatile', 'minima']) {
       await f.finestra(m);
+      await f.neiDueTemi('avviso-pdf', salvato('export-pdf', path.join(m === 'minima' ? lunga : corta, 'main.pdf')), chiudiAvviso);
+      await f.neiDueTemi('avviso-zip', salvato('export-zip', path.join(corta, 'Tesi magistrale.zip')), chiudiAvviso);
       await f.neiDueTemi('impostazioni', dialogo('settings'), async () => {});
       await scorri(1e6);
       await f.scatta('impostazioni-in-fondo');

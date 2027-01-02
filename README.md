@@ -81,7 +81,8 @@ Altri comandi:
 - **PDF**: testo selezionabile e copiabile (Ctrl+C o tasto destro, che offre anche *Mostra nel
   sorgente* e *Cerca nel progetto* per il testo selezionato), link cliccabili, pulsante **Scarica PDF** per salvarlo
   tutto, solo la pagina che stai guardando o solo alcune pagine (per esempio `1-3, 5, 8-`):
-  un'anteprima mostra i fogli scelti, e con la ✕ se ne toglie uno.
+  un'anteprima mostra i fogli scelti, e con la ✕ se ne toglie uno. Un clic sull'avviso del
+  salvataggio apre la cartella con il file; lo stesso vale per il progetto esportato in ZIP.
   Adattato alla larghezza, segue la finestra e il divisore; un ingrandimento scelto a mano resta.
 - **Layout**: solo editor, affiancati o solo PDF (Ctrl+Alt+1/2/3). Finestra grande e piccola ricordano ognuna le
   proprie misure dei pannelli.

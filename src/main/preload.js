@@ -98,6 +98,7 @@ contextBridge.exposeInMainWorld('api', {
     toggleFullScreen: () => invoke('window:toggleFullScreen'),
     onFullScreen: on('window:fullscreen'),
   },
+  showInFolder: (file) => invoke('shell:showInFolder', file),
   openExternal: (url) => invoke('shell:openExternal', url),
   app: {
     version: () => invoke('app:version'),
